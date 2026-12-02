@@ -1,5 +1,6 @@
-/* Persistent metadata cache. No file contents are read to check for changes.
- * A missing/invalid cache causes a safe recopy, never a content-hash shortcut. */
+/* Persistent metadata cache. Stable signatures avoid redundant copies after
+ * remounts; ambiguous metadata drift is checked against the source bytes.
+ * Missing or invalid records cause a safe recopy. */
 #ifndef CHANGE_INDEX_H
 #define CHANGE_INDEX_H
 #ifdef PS5SAVE_DYNAMIC_STORAGE
@@ -38,6 +39,36 @@ file_signature(const struct stat *st) {
   return sig;
 }
 
+/* Based on PS5Save v4 (upstream e34446f): mount-time device identifiers
+ * and metadata-only ctime changes are not reliable content signatures.
+ * Keep the full signature for within-copy race checks and on-disk compatibility. */
+static int
+sig_same_content(const file_signature_t *a, const file_signature_t *b) {
+  return a->size == b->size && a->mtime == b->mtime &&
+         a->mtime_ns == b->mtime_ns && a->inode == b->inode;
+}
+
+static int
+sig_same_ctime(const file_signature_t *a, const file_signature_t *b) {
+  return a->ctime == b->ctime && a->ctime_ns == b->ctime_ns;
+}
+
+static struct {
+  unsigned file_refresh, byte_verified, byte_recopy, image_refresh;
+} index_diagnostics;
+
+static void
+index_report(void) {
+  if(index_diagnostics.file_refresh || index_diagnostics.byte_verified ||
+     index_diagnostics.byte_recopy || index_diagnostics.image_refresh)
+    logq("Metadata drift: %u file records refreshed, %u byte-verified, "
+         "%u require recopy, %u image stamps refreshed",
+         index_diagnostics.file_refresh, index_diagnostics.byte_verified,
+         index_diagnostics.byte_recopy, index_diagnostics.image_refresh);
+  memset(&index_diagnostics, 0, sizeof index_diagnostics);
+}
+
+/* Exact comparison for changes within a single copy or verification. */
 static int
 source_same(const struct stat *a, const struct stat *b) {
   file_signature_t sa = file_signature(a), sb = file_signature(b);
@@ -123,13 +154,88 @@ static void index_rebase_usb(const char *from, const char *to) {
 }
 #endif
 
+/* Read exactly one bounded chunk, tolerating interrupted and short reads. */
 static int
-file_current(const char *dst, const struct stat *src) {
+index_read_exact(int fd, char *buf, size_t count) {
+  while(count) {
+    ssize_t n = read(fd, buf, count);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) return 0;
+    buf += n;
+    count -= (size_t)n;
+  }
+  return 1;
+}
+
+/* Device-only drift is harmless. For other ambiguous metadata changes,
+ * verify the actual bytes rather than accepting a same-size USB file blindly.
+ * The existing copy buffer is owned by the backup thread, not the dashboard.
+ * No mounts, writes, or index changes take place in the planning pass. */
+static int
+index_verify_bytes(const char *src_path, const char *dst,
+                   const struct stat *src, const struct stat *target) {
+  int in = -1, out = -1, ok = 0;
+  struct stat a, b;
+  const size_t chunk = COPY_BUF_SZ / 2;
+  if(!g_buf || src->st_size < 0 || src->st_size != target->st_size) return 0;
+  in = open(src_path, O_RDONLY | O_NONBLOCK);
+  if(in < 0) goto done;
+  out = open(dst, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+  if(out < 0) goto done;
+  if(fstat(in, &a) || fstat(out, &b) || !S_ISREG(a.st_mode) ||
+     !S_ISREG(b.st_mode) || !source_same(src, &a) ||
+     !source_same(target, &b)) goto done;
+
+  for(uint64_t left = (uint64_t)src->st_size; left;) {
+    game_watch();
+    if(g_watch_game && g_game_abort) goto done;
+    size_t n = left < chunk ? (size_t)left : chunk;
+    if(!index_read_exact(in, g_buf, n) ||
+       !index_read_exact(out, g_buf + chunk, n) ||
+       memcmp(g_buf, g_buf + chunk, n)) goto done;
+    left -= n;
+  }
+  game_watch();
+  if(g_watch_game && g_game_abort) goto done;
+  /* Refuse to certify a changing or concurrently replaced file. */
+  if(fstat(in, &a) || fstat(out, &b) || !source_same(src, &a) ||
+     !source_same(target, &b) || stat(src_path, &a) || lstat(dst, &b) ||
+     !S_ISREG(a.st_mode) || !S_ISREG(b.st_mode) ||
+     !source_same(src, &a) || !source_same(target, &b)) goto done;
+  ok = 1;
+done:
+  if(in >= 0) close(in);
+  if(out >= 0) close(out);
+  return ok;
+}
+
+static int
+file_current(const char *src_path, const char *dst, const struct stat *src) {
   change_record_t *r = index_record(dst, 0);
   struct stat target;
-  if(!r || stat(dst, &target) || !S_ISREG(target.st_mode)) return 0;
+  if(!r || lstat(dst, &target) || !S_ISREG(target.st_mode)) return 0;
   file_signature_t s = file_signature(src), t = file_signature(&target);
-  return !memcmp(&s, &r->source, sizeof s) && !memcmp(&t, &r->target, sizeof t);
+  if(!sig_same_content(&s, &r->source) || t.size != s.size) return 0;
+
+  /* A source ctime change might conceal a write with restored mtime.
+   * exFAT can also change the destination inode or timestamps on remount. */
+  if(!sig_same_ctime(&s, &r->source) ||
+     !sig_same_content(&t, &r->target) || !sig_same_ctime(&t, &r->target)) {
+    if(!index_verify_bytes(src_path, dst, src, &target)) {
+      if(!g_progress_planning) index_diagnostics.byte_recopy++;
+      return 0;
+    }
+    if(!g_progress_planning) index_diagnostics.byte_verified++;
+  }
+
+  if(!g_progress_planning &&
+     (memcmp(&s, &r->source, sizeof s) || memcmp(&t, &r->target, sizeof t))) {
+    r->source = s;
+    r->target = t;
+    index_dirty = 1;
+    index_diagnostics.file_refresh++;
+  }
+  return 1;
 }
 
 static void
@@ -185,6 +291,7 @@ index_load(void) {
 
 static void
 index_save(void) {
+  index_report();
   if(!index_dirty) return;
 #ifdef PS5SAVE_DYNAMIC_STORAGE
   const char *partial = storage_index_part;
