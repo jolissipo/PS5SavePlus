@@ -111,7 +111,7 @@ jobs:
           retention-days: 7
 
   publish-alpha:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [host-tests, ps5-sdk-build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
