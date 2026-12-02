@@ -200,6 +200,119 @@ test_legacy(void) {
   assert(toast_count(NULL) == 1); /* No-change passes stay silent. */
 }
 
+/* A v3-compatible on-disk index must survive device-ID drift without
+ * rewriting data; ambiguous metadata must not mask same-size corruption. */
+static void
+test_incremental(void) {
+  const char *dst = BACKUP_ROOT SOURCE;
+  struct stat source, target;
+  write_text(SOURCE, "original");
+  cycle_with_config("dailybackups=0\nps4saves=false\nps5saves=false\n" SOURCE "\n");
+  assert(!stat(SOURCE, &source) && !stat(dst, &target));
+  change_record_t *r = index_record(dst, 0);
+  assert(r && !index_dirty);
+  r->source.device ^= 1;
+  r->target.device ^= 1;
+  index_dirty = 1;
+  index_save();
+  index_load();
+  r = index_record(dst, 0);
+  assert(r && !index_dirty);
+  file_signature_t cached_source = r->source, cached_target = r->target;
+  g_progress_planning = 1;
+  assert(file_current(SOURCE, dst, &source) && !index_dirty);
+  assert(!memcmp(&r->source, &cached_source, sizeof cached_source));
+  assert(!memcmp(&r->target, &cached_target, sizeof cached_target));
+  g_progress_planning = 0;
+  assert(file_current(SOURCE, dst, &source) && index_dirty);
+  assert(!index_diagnostics.byte_verified);
+  index_save();
+  index_load();
+  assert(!index_dirty && file_current(SOURCE, dst, &source));
+  assert(!index_dirty);
+
+  /* Simulated exFAT inode/timestamp drift: validate bytes, not just size. */
+  r = index_record(dst, 0);
+  assert(r);
+  r->target.inode ^= 1;
+  r->target.mtime -= 1;
+  r->source.ctime -= 1;
+  assert(file_current(SOURCE, dst, &source) && index_dirty);
+  assert(index_diagnostics.byte_verified == 1);
+  index_save();
+  assert(run_cycle(0) == 0 && g_last_cycle_unchanged);
+  expect_file(dst, "original");
+
+  /* A same-size edit with restored mtime must not be trusted on ctime drift. */
+  write_text(dst, "bad-data");
+  struct timespec times[2] = {target.st_atim, target.st_mtim};
+  assert(!utimensat(AT_FDCWD, dst, times, 0));
+  r = index_record(dst, 0);
+  assert(r);
+  r->target.ctime -= 1; /* deterministic even on coarse host timestamps */
+  index_dirty = 1;
+  index_save();
+  assert(run_cycle(0) == 0 && !g_last_cycle_unchanged);
+  expect_file(dst, "original");
+
+  /* Changed source bytes with the original mtime and size must be recopied. */
+  write_text(SOURCE, "modified");
+  times[0] = source.st_atim;
+  times[1] = source.st_mtim;
+  assert(!utimensat(AT_FDCWD, SOURCE, times, 0));
+  r = index_record(dst, 0);
+  assert(r);
+  r->source.ctime -= 1;
+  index_dirty = 1;
+  index_save();
+  assert(run_cycle(0) == 0 && !g_last_cycle_unchanged);
+  expect_file(dst, "modified");
+
+  /* Missing/truncated destination remains a safe recopy. */
+  assert(!truncate(dst, 1));
+  assert(run_cycle(0) == 0 && !g_last_cycle_unchanged);
+  expect_file(dst, "modified");
+  assert(!unlink(dst));
+  assert(run_cycle(0) == 0 && !g_last_cycle_unchanged);
+  expect_file(dst, "modified");
+  assert(run_cycle(0) == 0 && g_last_cycle_unchanged);
+}
+
+/* Validate old PS5IMG2 stamps without ever mounting a real save image. */
+static void
+test_image_stamp(void) {
+  const char *dir = BACKUP_ROOT "/stamp-test";
+  const char *path = BACKUP_ROOT "/stamp-test/.image_stamp";
+  struct stat source, changed;
+  write_text(SOURCE, "image");
+  assert(!stat(SOURCE, &source));
+  stamp_write(dir, &source);
+  changed = source;
+  changed.st_dev ^= 1;
+  changed.st_ctim.tv_sec -= 1;
+  g_progress_planning = 1;
+  assert(stamp_current(dir, &changed, 1));
+  assert(stamp_current(dir, &changed, 0));
+  g_progress_planning = 0;
+  assert(!index_diagnostics.image_refresh);
+  assert(stamp_current(dir, &changed, 1));
+  assert(index_diagnostics.image_refresh == 1);
+  assert(stamp_current(dir, &changed, 1));
+  assert(index_diagnostics.image_refresh == 1);
+  changed.st_mtim.tv_nsec ^= 1;
+  assert(!stamp_current(dir, &changed, 1));
+  changed = source;
+  changed.st_ino ^= 1;
+  assert(!stamp_current(dir, &changed, 1));
+  changed = source;
+  changed.st_size++;
+  assert(!stamp_current(dir, &changed, 1));
+  assert(!unlink(path));
+  assert(!stamp_current(dir, &source, 1));
+  write_text(path, "PS5IMG2\n");
+  assert(!stamp_current(dir, &source, 1));
+}
+
 static void
 test_settings(void) {
   cycle_with_config("backup_notifications=invalid\n"
@@ -686,6 +799,8 @@ main(int argc, char **argv) {
 
   if(!strcmp(argv[1], "layout")) test_layout();
   else if(!strcmp(argv[1], "legacy")) test_legacy();
+  else if(!strcmp(argv[1], "incremental")) test_incremental();
+  else if(!strcmp(argv[1], "image-stamp")) test_image_stamp();
   else if(!strcmp(argv[1], "settings")) test_settings();
   else if(!strcmp(argv[1], "errors")) test_errors();
   else if(!strcmp(argv[1], "off")) test_off();
