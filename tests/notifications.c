@@ -673,6 +673,97 @@ test_layout(void) {
   expect_file(BACKUP_ROOT "/example.dat", "old backup");
 }
 
+static void
+test_incremental_remount(void) {
+  const char *dst = BACKUP_ROOT SOURCE;
+  const char *image_dir = BACKUP_ROOT "/image-stamp-test";
+  struct stat src, target, image;
+  write_text(SOURCE, "original");
+  assert(!mkdir_p(BACKUP_ROOT TEST_ROOT));
+  write_text(dst, "original");
+  assert(!stat(SOURCE, &src) && !stat(dst, &target));
+  index_update(dst, &src);
+  index_save();
+  index_clear();
+  index_load();
+  assert(!index_dirty);
+  change_record_t *r = index_record(dst, 0);
+  assert(r && file_current(SOURCE, dst, &src));
+  /* Simulated reboot/remount: only the device IDs differ. No content read. */
+  r->source.device ^= 1;
+  r->target.device ^= 1;
+  g_progress_planning = 1;
+  assert(file_current(SOURCE, dst, &src));
+  assert(!index_dirty && !drift.src_dev && !drift.dst_dev);
+  assert(r->source.device != (uint64_t)src.st_dev);
+  g_progress_planning = 0;
+  assert(file_current(SOURCE, dst, &src));
+  assert(index_dirty && drift.src_dev == 1 && drift.dst_dev == 1 && !drift.verified);
+  index_save();
+  index_clear();
+  index_load();
+  r = index_record(dst, 0);
+  assert(r && !index_dirty && r->source.device == (uint64_t)src.st_dev);
+  /* Ambiguous ctime, inode and mtime drift: verify without rewriting data. */
+  r->source.ctime ^= 1;
+  r->target.inode ^= 1;
+  r->target.mtime ^= 1;
+  r->target.ctime ^= 1;
+  assert(file_current(SOURCE, dst, &src) && drift.verified == 1 && index_dirty);
+  assert(!stat(dst, &image) && source_same(&target, &image));
+  index_save();
+  /* Same-length corruption must not become a cache hit when metadata drifts. */
+  write_text(dst, "corrupt!");
+  struct timespec times[2] = {{0, 0}, {0, 0}};
+  assert(!utimensat(AT_FDCWD, dst, times, 0));
+  assert(!file_current(SOURCE, dst, &src) && drift.verification_failed == 1);
+  write_text(dst, "short");
+  assert(!file_current(SOURCE, dst, &src) && drift.dst_size == 1);
+  assert(!unlink(dst));
+  assert(!file_current(SOURCE, dst, &src) && drift.dst_missing == 1);
+  write_text(dst, "original");
+  index_update(dst, &src);
+  struct stat changed = src;
+  changed.st_mtimespec.tv_nsec ^= 1;
+  assert(!file_current(SOURCE, dst, &changed));
+  changed = src; changed.st_ino ^= 1;
+  assert(!file_current(SOURCE, dst, &changed));
+  assert(!source_same(&src, &changed));
+  changed = src; changed.st_ctimespec.tv_nsec ^= 1;
+  assert(!source_same(&src, &changed)); /* strict during-copy check */
+  index_save();
+
+  /* Legacy decrypted-image stamp, with simulated remount drift. */
+  stamp_write(image_dir, &src);
+  image = src;
+  image.st_dev ^= 1;
+  image.st_ctimespec.tv_sec ^= 1;
+  g_progress_planning = 1;
+  assert(stamp_current(image_dir, &image, 1));
+  assert(!drift.src_dev && !drift.src_ctime);
+  g_progress_planning = 0;
+  assert(stamp_current(image_dir, &image, 1));
+  assert(drift.src_dev == 1 && drift.src_ctime == 1);
+  assert(stamp_current(image_dir, &image, 1));
+  assert(drift.src_dev == 1 && drift.src_ctime == 1);
+  image.st_mtimespec.tv_nsec ^= 1;
+  assert(!stamp_current(image_dir, &image, 1));
+  image = src; image.st_ino ^= 1;
+  assert(!stamp_current(image_dir, &image, 1));
+  assert(!unlink(BACKUP_ROOT "/image-stamp-test/.image_stamp"));
+  assert(!stamp_current(image_dir, &src, 1));
+  /* End-to-end backup pass repairs a changed copy and becomes quiet again. */
+  write_text(dst, "corrupt!");
+  assert(!utimensat(AT_FDCWD, dst, times, 0));
+  cycle_with_config("backup_notifications=off\nbackup_ps4_saves=false\n"
+                    "backup_ps5_saves=false\nbackup_encrypted_saves=false\n"
+                    "backup_ps4_trophies=false\nbackup_ps5_trophies=false\n"
+                    "daily_snapshots_to_keep=0\n" SOURCE "\n");
+  expect_file(dst, "original");
+  assert(!g_last_cycle_unchanged);
+  assert(!run_cycle(0) && g_last_cycle_unchanged);
+}
+
 int
 main(int argc, char **argv) {
   assert(argc == 2);
@@ -686,6 +777,7 @@ main(int argc, char **argv) {
 
   if(!strcmp(argv[1], "layout")) test_layout();
   else if(!strcmp(argv[1], "legacy")) test_legacy();
+  else if(!strcmp(argv[1], "incremental-remount")) test_incremental_remount();
   else if(!strcmp(argv[1], "settings")) test_settings();
   else if(!strcmp(argv[1], "errors")) test_errors();
   else if(!strcmp(argv[1], "off")) test_off();

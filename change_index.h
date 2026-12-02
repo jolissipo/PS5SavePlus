@@ -1,5 +1,6 @@
-/* Persistent metadata cache. No file contents are read to check for changes.
- * A missing/invalid cache causes a safe recopy, never a content-hash shortcut. */
+/* Persistent metadata cache. Stable signatures avoid content reads; ambiguous
+ * ordinary-file metadata drift is verified byte-for-byte before reuse.
+ * A missing/invalid cache causes a safe recopy. */
 #ifndef CHANGE_INDEX_H
 #define CHANGE_INDEX_H
 #ifdef PS5SAVE_DYNAMIC_STORAGE
@@ -38,6 +39,67 @@ file_signature(const struct stat *st) {
   return sig;
 }
 
+/* Adapted from PS5Save v4 (upstream commit e34446f): device identifiers
+ * can change on remount and ctime can change without a content write.
+ * Preserve the on-disk signature format and the exact in-pass check. */
+static int
+sig_same_content(const file_signature_t *a, const file_signature_t *b) {
+  return a->size == b->size && a->mtime == b->mtime &&
+         a->mtime_ns == b->mtime_ns && a->inode == b->inode;
+}
+
+static int
+sig_ctime_changed(const file_signature_t *a, const file_signature_t *b) {
+  return a->ctime != b->ctime || a->ctime_ns != b->ctime_ns;
+}
+
+static struct {
+  unsigned src_dev, src_ctime, dst_dev, dst_ino, dst_mtime, dst_ctime;
+  unsigned verified, verification_failed, no_record, src_content;
+  unsigned src_ino, dst_missing, dst_size;
+} drift;
+
+static int
+drift_note(const file_signature_t *old_src, const file_signature_t *src,
+           const file_signature_t *old_dst, const file_signature_t *dst) {
+  int any = 0;
+  if(old_src->device != src->device) {drift.src_dev++; any = 1;}
+  if(sig_ctime_changed(old_src, src)) {drift.src_ctime++; any = 1;}
+  if(!old_dst || !dst) return any;
+  if(old_dst->device != dst->device) {drift.dst_dev++; any = 1;}
+  if(old_dst->inode != dst->inode) {drift.dst_ino++; any = 1;}
+  if(old_dst->mtime != dst->mtime || old_dst->mtime_ns != dst->mtime_ns) {
+    drift.dst_mtime++; any = 1;
+  }
+  if(sig_ctime_changed(old_dst, dst)) {drift.dst_ctime++; any = 1;}
+  return any;
+}
+
+static void
+recopy_reason(const file_signature_t *old_src, const file_signature_t *src) {
+  if(old_src->size != src->size || old_src->mtime != src->mtime ||
+     old_src->mtime_ns != src->mtime_ns) drift.src_content++;
+  else drift.src_ino++;
+}
+
+static void
+drift_report(void) {
+  if(drift.src_dev || drift.src_ctime || drift.dst_dev || drift.dst_ino ||
+     drift.dst_mtime || drift.dst_ctime || drift.verified)
+    logq("Metadata drift accepted: src dev %u, src ctime %u, usb dev %u, "
+         "usb ino %u, usb mtime %u, usb ctime %u; byte-verified %u",
+         drift.src_dev, drift.src_ctime, drift.dst_dev, drift.dst_ino,
+         drift.dst_mtime, drift.dst_ctime, drift.verified);
+  if(drift.no_record || drift.src_content || drift.src_ino ||
+     drift.dst_missing || drift.dst_size || drift.verification_failed)
+    logq("Recopy reasons: new %u, src size/mtime %u, src inode %u, "
+         "usb missing %u, usb size %u, verification failed %u",
+         drift.no_record, drift.src_content, drift.src_ino,
+         drift.dst_missing, drift.dst_size, drift.verification_failed);
+  memset(&drift, 0, sizeof drift);
+}
+
+/* Exact comparison within an operation, including changes during copying. */
 static int
 source_same(const struct stat *a, const struct stat *b) {
   file_signature_t sa = file_signature(a), sb = file_signature(b);
@@ -123,13 +185,91 @@ static void index_rebase_usb(const char *from, const char *to) {
 }
 #endif
 
+/* A device-ID-only change is harmless. For other ambiguous metadata
+ * changes, compare ordinary file copies byte-for-byte before accepting them.
+ * Read errors, short reads and concurrent changes are never a cache hit. */
 static int
-file_current(const char *dst, const struct stat *src) {
+index_read_exact(int fd, unsigned char *buf, size_t count) {
+  while(count) {
+    ssize_t n = read(fd, buf, count);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) return 0;
+    buf += n; count -= (size_t)n;
+  }
+  return 1;
+}
+
+static int
+index_verify_file(const char *src_path, const char *dst,
+                  const struct stat *src, const struct stat *target) {
+  int in = -1, out = -1, ok = 0;
+  struct stat a, b;
+  unsigned char left[8192], right[8192];
+  if((in = open(src_path, O_RDONLY | O_NONBLOCK)) < 0 ||
+     (out = open(dst, O_RDONLY | O_NONBLOCK)) < 0 ||
+     fstat(in, &a) || fstat(out, &b) ||
+     !S_ISREG(a.st_mode) || !S_ISREG(b.st_mode) ||
+     !source_same(src, &a) || !source_same(target, &b)) goto done;
+  uint64_t remaining = (uint64_t)src->st_size;
+  while(remaining) {
+    size_t count = remaining > sizeof left ? sizeof left : (size_t)remaining;
+    if(!index_read_exact(in, left, count) ||
+       !index_read_exact(out, right, count) || memcmp(left, right, count)) goto done;
+    remaining -= count;
+    if(!g_progress_planning) {
+      game_watch();
+      if(g_watch_game && g_game_abort) goto done;
+    }
+  }
+  /* Recheck both the open files and their paths: replacement by rename must
+   * not validate an obsolete open descriptor. */
+  ok = !fstat(in, &a) && !fstat(out, &b) &&
+       source_same(src, &a) && source_same(target, &b) &&
+       !stat(src_path, &a) && !stat(dst, &b) &&
+       source_same(src, &a) && source_same(target, &b);
+done:
+  if(in >= 0) close(in);
+  if(out >= 0) close(out);
+  return ok;
+}
+
+static int
+file_current(const char *src_path, const char *dst, const struct stat *src) {
   change_record_t *r = index_record(dst, 0);
   struct stat target;
-  if(!r || stat(dst, &target) || !S_ISREG(target.st_mode)) return 0;
+  int counting = !g_progress_planning;
+  if(!r) {if(counting) drift.no_record++; return 0;}
+  if(stat(dst, &target) || !S_ISREG(target.st_mode)) {
+    if(counting) drift.dst_missing++;
+    return 0;
+  }
   file_signature_t s = file_signature(src), t = file_signature(&target);
-  return !memcmp(&s, &r->source, sizeof s) && !memcmp(&t, &r->target, sizeof t);
+  if(!sig_same_content(&s, &r->source)) {
+    if(counting) recopy_reason(&r->source, &s);
+    return 0;
+  }
+  if(target.st_size != src->st_size) {
+    if(counting) drift.dst_size++;
+    return 0;
+  }
+  int verify = sig_ctime_changed(&s, &r->source) ||
+      t.inode != r->target.inode ||
+      t.mtime != r->target.mtime || t.mtime_ns != r->target.mtime_ns ||
+      sig_ctime_changed(&t, &r->target) || t.size != r->target.size;
+  if(verify) {
+    if(!index_verify_file(src_path, dst, src, &target)) {
+      if(counting) drift.verification_failed++;
+      return 0;
+    }
+    if(counting) drift.verified++;
+  }
+  /* The planning scan may read to resolve ambiguous metadata, but never
+   * changes diagnostics, the persistent index or the backup files. */
+  if(counting && (drift_note(&r->source, &s, &r->target, &t) ||
+                  t.size != r->target.size)) {
+    r->source = s; r->target = t; index_dirty = 1;
+  }
+  return 1;
 }
 
 static void
@@ -185,6 +325,7 @@ index_load(void) {
 
 static void
 index_save(void) {
+  drift_report();
   if(!index_dirty) return;
 #ifdef PS5SAVE_DYNAMIC_STORAGE
   const char *partial = storage_index_part;
