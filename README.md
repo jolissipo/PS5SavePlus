@@ -12,6 +12,7 @@ PS5Save+ builds on [PS5Save](https://github.com/heni0xyz/PS5Save). It retains th
 - **Less intrusive notifications.** Meaningful progress, completion and error alerts, with console-language support and options to reduce interruptions during games.
 - **Multi-USB management.** Detect existing backups automatically, select a drive and transfer a complete backup to another USB. Transfers are checked byte-for-byte; interrupted transfers can reuse verified files instead of starting from zero.
 - **Settings without editing files.** Change backup options in the dashboard after entering a pairing code shown on the console. Each browser has its own temporary editing session.
+- **Remount-aware incremental backups.** Incorporates the PS5Save v4 stable-signature fix. Device-ID drift alone does not require a recopy; ambiguous metadata changes on ordinary files trigger byte verification. Existing index and image-stamp formats are retained.
 - **Rest-mode recovery.** The dashboard and backup service recover after the console wakes, provided the payload process remains active. Automatic idle standby is inhibited during file copies; explicit rest commands remain possible.
 - **One payload, one shortcut.** The ELF runs the backup service and dashboard and installs a PS5 home-screen shortcut if needed.
 
@@ -20,7 +21,7 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 ## Get started
 
 1. Connect a writable **exFAT USB drive** with enough space for your saves.
-2. Download **[PS5Save+ v0.1.1-alpha](https://github.com/jolissipo/PS5Save/releases/tag/v0.1.1-alpha)** and load the ELF with a compatible PS5 payload loader.
+2. Download **[PS5Save+ v0.1.2-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.2-alpha)** and load the ELF with a compatible PS5 payload loader.
 3. Open the **PS5Save+** shortcut on the console, or visit `http://<PS5-IP>:8755/` from your local network.
 4. To change options, select **Settings → Unlock editing on PS5** and enter the six-digit code shown on the console.
 
@@ -95,7 +96,7 @@ A transfer to another USB drive preserves the original data until the destinatio
 - **Compatibility:** tested on PS5 firmware **11.60**, including recovery after rest mode. Other firmware versions have not been verified here.
 - **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
 - **Access:** the dashboard uses HTTP on port **8755**. Keep it on a trusted local network; do not expose it to the internet.
-- **Restore:** the dashboard lets you browse backups but does not restore saves. File verification during USB transfer compares the two copies; it does not prove that an original save is valid.
+- **Restore:** the dashboard lets you browse backups but does not restore saves. Byte verification during USB transfers and on ambiguous regular-file metadata changes compares the two copies; it does not prove that the original save is valid. Unchanged decrypted images are tracked by source metadata, not by checksums of every exported file. Neither mechanism is a full periodic integrity audit.
 
 ## Build
 
@@ -110,6 +111,6 @@ GitHub Actions runs the host tests, compiles the PS5 ELF and publishes validated
 
 ## Credits and licence
 
-Based on **[PS5Save by heni0xyz](https://github.com/heni0xyz/PS5Save)** and its upstream contributors. Rest-mode HTTP recovery follows techniques used by [PLDMGR](https://github.com/itsPLK/ps5-payload-manager) and [PKG Manager](https://github.com/itsPLK/ps5-pkg-manager); idle-timer maintenance follows the approach in [KeepAwake](https://github.com/mortyzip/KeepAwake).
+Based on **[PS5Save by heni0xyz](https://github.com/heni0xyz/PS5Save)** and its upstream contributors, including the [v4 incremental-backup fix](https://github.com/heni0xyz/PS5Save/commit/e34446fc0ea7f90ee412338330deef5938e0c86f). Rest-mode HTTP recovery follows techniques used by [PLDMGR](https://github.com/itsPLK/ps5-payload-manager) and [PKG Manager](https://github.com/itsPLK/ps5-pkg-manager); idle-timer maintenance follows the approach in [KeepAwake](https://github.com/mortyzip/KeepAwake).
 
 Licensed under [GPL-3.0](LICENSE).
