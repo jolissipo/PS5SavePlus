@@ -1100,7 +1100,7 @@ backup_file(const char *src, const char *dst, const struct stat *st,
   int progress_started = 0;
   if(g_progress_planning) {
     if((!g_file_cap || (uint64_t)st->st_size <= g_file_cap) &&
-       !file_current(dst, st))
+       !file_current(src, dst, st))
       progress_plan(1);
     return;
   }
@@ -1126,12 +1126,13 @@ backup_file(const char *src, const char *dst, const struct stat *st,
     goto done;
   }
 
-  /* Exact source and destination metadata cached after a successful copy. */
-  if(file_current(dst, st)) {
+  /* Stable signatures, with byte verification for ambiguous metadata drift. */
+  if(file_current(src, dst, st)) {
     stats->unchanged++;
     if(g_progress_image) progress_advance(st->st_size);
     return;
   }
+  if(g_watch_game && g_game_abort) return;
 
   /* make sure the USB drive can hold the new file */
   if(usb_free() < (uint64_t)st->st_size + SPACE_MARGIN) {
@@ -1555,8 +1556,13 @@ cleanup_stale(void) {
 }
 
 
+static void stamp_write(const char *dst_dir, const struct stat *img);
+
+/* As in PS5Save v4, compare the stable signature of the original image
+ * without remounting it merely to check metadata. A stamp is not a checksum
+ * of the decrypted output. Planning must not refresh stamps. */
 static int
-stamp_current(const char *dst_dir, const struct stat *img) {
+stamp_current(const char *dst_dir, const struct stat *img, int refresh) {
   char path[PATH_MAX];
   file_signature_t stored, current = file_signature(img);
   snprintf(path, sizeof path, "%s/.image_stamp", dst_dir);
@@ -1564,10 +1570,14 @@ stamp_current(const char *dst_dir, const struct stat *img) {
   if(!f) return 0;
   char magic[8];
   int ok = fread(magic, 1, 8, f) == 8 && !memcmp(magic, "PS5IMG2\n", 8) &&
-           fread(&stored, 1, sizeof stored, f) == sizeof stored &&
-           !memcmp(&stored, &current, sizeof stored);
+           fread(&stored, 1, sizeof stored, f) == sizeof stored;
   fclose(f);
-  return ok;
+  if(!ok || !sig_same_content(&stored, &current)) return 0;
+  if(refresh && !g_progress_planning && memcmp(&stored, &current, sizeof stored)) {
+    stamp_write(dst_dir, img);
+    index_diagnostics.image_refresh++;
+  }
+  return 1;
 }
 
 static void
@@ -1636,7 +1646,7 @@ backup_save_image(const char *uid, const char *title, const char *tdir,
   }
 
   /* nothing new since the last backup: no need to mount anything */
-  if(stamp_current(dst_dir, &ist)) {
+  if(stamp_current(dst_dir, &ist, 0)) {
     stats->unchanged++;
     return SV_SKIP;
   }
@@ -1941,7 +1951,7 @@ scan_saves(const char *uid, int ps5, backup_stats_t *stats) {
 
       snprintf(imgs[n].name, sizeof imgs[n].name, "%s", ie->d_name);
       imgs[n].size = st.st_size;
-      imgs[n].needed = !stamp_current(dst_dir, &st);
+      imgs[n].needed = !stamp_current(dst_dir, &st, 1);
       total += st.st_size;
       if(imgs[n].needed) {
         needed++;
