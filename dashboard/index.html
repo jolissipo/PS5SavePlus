@@ -70,6 +70,12 @@ h3{font-size:14px;margin:0 0 12px;color:#dce5f4}
 .file-mark{display:inline-block;min-width:27px;font-size:17px}
 .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .panel-head h2{margin:0}
+.log-hint{margin:9px 0 0}
+#logs{margin:14px 0 0;overscroll-behavior:contain}
+.pill.warn{border-color:#9c824d;color:#ffe2a3;background:#372f22}
+.stats b.status-error{color:#ffc0b8}
+.stats b.status-warn{color:#ffe2a3}
+.stats b.status-good{color:#a4efc5}
 #treeSummary{margin-top:12px}
 .status-good{color:#a4efc5}
 .status-error{color:#ffc0b8}
@@ -91,7 +97,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 <div class="wrap">
 <header>
  <div class="brand"><div class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="25" height="25" fill="currentColor" focusable="false"><path d="M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z"/></svg></div>
- <div><h1>PS5Save+</h1><div class="subtitle">Save backup dashboard · <span id="payloadVersion">Checking version…</span><span class="update-control"><button class="update-button" id="checkUpdate" type="button" aria-label="Check for updates" title="Check for updates"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.1 3A7.5 7.5 0 0 0 18.5 16"/></svg></button><span id="updateStatus" class="update-feedback" role="status" aria-live="polite" hidden></span></span></div></div></div>
+ <div><h1>PS5Save+</h1><div class="subtitle">Automatic save backups · <span id="payloadVersion">Checking version…</span><span class="update-control"><button class="update-button" id="checkUpdate" type="button" aria-label="Check for updates" title="Check for updates"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.1 3A7.5 7.5 0 0 0 18.5 16"/></svg></button><span id="updateStatus" class="update-feedback" role="status" aria-live="polite" hidden></span></span></div></div></div>
  <span id="overall" class="pill" role="status" aria-live="polite">Connecting…</span>
 </header>
 <nav aria-label="Dashboard sections">
@@ -103,28 +109,28 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 <main>
 <section id="overview" class="tab">
  <div class="grid">
-  <div class="card"><small>Last backup check</small><strong id="lastRun">—</strong><p class="hint" id="lastResult">Waiting for first pass</p></div>
-  <div class="card"><small>USB free space</small><strong id="usbFree">—</strong><p class="hint" id="usbTotal">Checking USB drive</p><p class="hint" id="usbCurrent">—</p></div>
-  <div class="card"><small>Backup interval</small><strong id="interval">—</strong><p class="hint">Seconds between regular checks</p></div>
-  <div class="card"><small>Files copied in last pass</small><strong id="files">—</strong><p class="hint" id="bytes">No recent copy</p></div>
+  <div class="card"><small>Last checked</small><strong id="lastRun">—</strong><p class="hint" id="lastResult">Waiting for first check</p></div>
+  <div class="card"><small>Available USB space</small><strong id="usbFree">—</strong><p class="hint" id="usbTotal">Checking USB drive</p><p class="hint" id="usbCurrent">—</p></div>
+  <div class="card"><small>Backup frequency</small><strong id="interval">—</strong><p class="hint">Checks for new or changed files</p></div>
+  <div class="card"><small>Files saved in last check</small><strong id="files">—</strong><p class="hint" id="bytes">No backup data yet</p></div>
  </div>
- <div class="panel"><h2>Latest pass</h2><div id="passSummary" class="muted">Awaiting status…</div>
- <div class="stats"><span>Skipped: <b id="skipped">0</b></span><span>Failed: <b id="failed">0</b></span><span>Daily snapshot: <b id="snapshot">—</b></span></div></div>
+ <div class="panel"><h2>Backup status</h2><div id="passSummary" class="muted">Checking backup status…</div>
+ <div class="stats"><span>Files skipped: <b id="skipped">0</b></span><span>Files not saved: <b id="failed">0</b></span><span>Daily snapshot: <b id="snapshot">—</b></span></div></div>
  <div class="panel"><div class="panel-head history-head"><h2>Recent activity</h2><button id="historyToggle" class="history-toggle" type="button" aria-expanded="false" aria-controls="history" hidden>Show more</button></div><ul id="history" class="list"><li class="muted">No recorded activity yet.</li></ul></div>
- <div class="panel"><h2>Diagnostics</h2><p class="small muted">Technical details are stored on the USB. Notifications remain the primary source of important warnings.</p><button class="secondary-button" id="viewLogs" type="button">View logs</button><pre id="logs" hidden></pre></div>
+ <div class="panel"><div class="panel-head"><h2>Diagnostic logs</h2><button class="secondary-button" id="viewLogs" type="button" aria-expanded="false" aria-controls="logs">View logs</button></div><p class="small muted log-hint">Technical details for troubleshooting, stored on your backup USB.</p><pre id="logs" role="region" aria-label="Diagnostic logs" tabindex="0" hidden></pre></div>
 </section>
 <section id="backups" class="tab" hidden>
  <div class="panel" id="liveBackupPanel">
-  <h2>Live backup</h2>
-  <p class="small muted">Current backup on your USB. Open any folder below to inspect its saved files.</p>
-  <p id="liveSummary" class="small muted">Loading backup inventory…</p>
-  <div id="liveTrail" class="crumbs" aria-label="Live backup directory path"></div>
+  <h2>Current backup</h2>
+  <p class="small muted">Browse the latest copy of your saved files on the USB drive.</p>
+  <p id="liveSummary" class="small muted">Loading backup contents…</p>
+  <div id="liveTrail" class="crumbs" aria-label="Current backup folder path"></div>
   <div id="liveItems" aria-live="polite"></div>
   <button class="secondary-button" id="liveMore" type="button" hidden>Show more files</button>
  </div>
  <div class="panel" id="snapshotBackupPanel">
   <h2>Daily snapshots</h2>
-  <p class="small muted">Previous versions preserved on the selected date. Browse them below without changing the current backup.</p>
+  <p class="small muted">Browse a copy of your backup from an earlier date.</p>
   <label class="field" for="snapshotPicker">Snapshot date
     <select id="snapshotPicker" aria-label="Choose a daily snapshot">
       <option value="">Loading snapshots…</option>
@@ -136,48 +142,48 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     <div id="snapshotItems" aria-live="polite"></div>
     <button class="secondary-button" id="snapshotMore" type="button" hidden>Show more files</button>
   </div>
-  <p class="small muted">Each snapshot reflects the live backup at creation time, not later changes.</p>
+  <p class="small muted">A snapshot preserves the backup as it was when that copy was created.</p>
  </div>
- <p class="small muted">File lists show what exists on the USB; they do not verify the integrity or completeness of the original saves. File restoration is not available here.</p>
+ <p class="small muted">You can browse backup files here, but not restore them or verify that the original saves are complete and valid.</p>
 </section>
 <section id="settings" class="tab" hidden>
  <div class="panel"><h2>Settings</h2>
- <p class="muted small">You can always read your configuration. To make changes, enter a temporary pairing code displayed in a PS5 notification. Editing is only available on a trusted local network.</p>
- <button class="secondary-button" id="requestPair" type="button">Unlock editing on PS5</button>
+ <p class="muted small">To change your settings, request a temporary code on your PS5. You can view the saved settings without a code.</p>
+ <button class="secondary-button" id="requestPair" type="button">Unlock settings</button>
  <form id="pairForm" hidden>
   <label class="field">6-digit code from your PS5
   <input id="pairCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
-  <button class="secondary-button" type="submit">Confirm pairing</button>
+  <button class="secondary-button" type="submit">Confirm code</button>
  </form>
  <p id="pairMessage" role="status" class="message small"></p></div>
- <div class="panel" id="settingsForm" hidden><h2>Backup preferences</h2>
+ <div class="panel" id="settingsForm" hidden><h2>Backup settings</h2>
  <form id="preferences">
   <label class="field">Backup USB drive
    <select name="backup_usb_device" id="usbDevice"><option value="auto">Automatic (keep selected drive)</option></select></label>
-  <p class="small muted">Choose a mounted USB drive. Changing drives transfers the complete ps5save-plus folder, verifies its files and then uses the new USB for future backups. The source is preserved if the transfer cannot finish safely.</p>
-  <label class="field">Check every
+  <p class="small muted">Choose where to keep your backups. Moving to another USB drive copies and verifies the backup folder before switching. If the move fails, the original is preserved.</p>
+  <label class="field">Check for changes every
    <select name="backup_interval_seconds"><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option></select></label>
   <label class="field">Notifications
-   <select name="backup_notifications"><option value="all">All useful notifications</option><option value="errors">Warnings and errors only</option><option value="off">Off</option></select></label>
+   <select name="backup_notifications"><option value="all">All backup notifications</option><option value="errors">Warnings and errors only</option><option value="off">Off</option></select></label>
   <label class="field"><input type="checkbox" name="backup_notifications_in_game">Show notifications during games</label>
   <label class="field"><input type="checkbox" name="backup_ps4_saves">Decrypted PS4 saves</label>
   <label class="field"><input type="checkbox" name="backup_ps5_saves">Decrypted PS5 saves</label>
   <label class="field"><input type="checkbox" name="backup_encrypted_saves">Original encrypted saves</label>
   <label class="field"><input type="checkbox" name="backup_ps4_trophies">PS4 trophies</label>
   <label class="field"><input type="checkbox" name="backup_ps5_trophies">PS5 trophies</label>
-  <label class="field">Daily snapshots to retain
+  <label class="field">Daily snapshots to keep
    <select name="daily_snapshots_to_keep"><option value="0">Off</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="7">7</option><option value="10">10</option></select></label>
-  <label class="field">Maximum save-image size per title (MB)
+  <label class="field">Maximum save image size per game (MB)
    <input type="number" name="max_title_size_mb" min="64" max="65536" step="1" required></label>
-  <button class="secondary-button" type="submit">Save preferences</button>
+  <button class="secondary-button" type="submit">Save settings</button>
  </form>
- <p class="small muted">Other settings and custom source paths are preserved exactly as written.</p>
+ <p class="small muted">Other settings and custom paths are kept unchanged.</p>
  <p id="saveMessage" role="status" class="message small"></p>
  </div>
- <div class="panel"><h2>backup.conf</h2>
- <p class="muted small">Current file on USB. Advanced editing of custom emulator paths is available after pairing.</p>
+ <div class="panel"><h2>Configuration file</h2>
+ <p class="muted small">The backup.conf file is stored on your USB drive. Unlock settings to edit advanced options and custom emulator paths.</p>
  <pre id="config">Loading backup.conf…</pre>
- <details id="advanced" hidden><summary>Advanced: edit backup.conf directly</summary>
+ <details id="advanced" hidden><summary>Advanced settings · Edit backup.conf</summary>
  <textarea id="rawConfig" spellcheck="false" aria-label="Advanced backup.conf editor"></textarea>
  <button id="saveRaw" class="secondary-button" type="button">Save entire configuration</button>
  <p class="small muted">Invalid paths or settings will be rejected. The previous file is preserved as backup.conf.bak.</p></details>
@@ -186,7 +192,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 </main>
 <footer>
  <div>PS5Save+ · Based on PS5Save by heni0xyz and contributors.</div>
- <div>The file browser is read-only. Configuration changes require PS5 pairing. Keep TCP 8755 on your trusted LAN.</div>
+ <div>Backup browsing is read-only. Settings require a PS5 code. Use this dashboard only on your trusted local network (port 8755).</div>
 </footer>
 </div>
 <script>
@@ -252,6 +258,23 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     }
     updateLastKey=key;updateLastVersion=version;updateLastState=state;
   }
+  function frequency(seconds){
+    if(!seconds||seconds<0)return "—";
+    var amount=seconds,unit="second";
+    if(seconds%3600===0){amount=seconds/3600;unit="hour";}
+    else if(seconds%60===0){amount=seconds/60;unit="minute";}
+    return "Every "+amount+" "+unit+(amount===1?"":"s");
+  }
+  function backupPresentation(x){
+    if(!x.usbOnline)return {label:"Backups paused",tone:"bad",summary:"Your backup USB is unavailable. Backups will resume when it returns.",result:"Backup USB unavailable"};
+    if(x.usbMoving)return {label:"Moving backups",tone:"warn",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
+    if(x.running)return {label:"Backup in progress",tone:"ok",summary:"Checking for new or changed files.",result:"Checking now"};
+    if(!x.hasRun)return {label:"Starting",tone:"warn",summary:"Waiting for the first backup check.",result:"Waiting for first check"};
+    if(x.failed||x.snapshot<0)return {label:"Needs attention",tone:"bad",summary:x.snapshot<0&&!x.failed?"The daily snapshot could not be created. See the diagnostic logs.":"A backup error occurred. See the diagnostic logs for details.",result:"Problems detected"};
+    if(x.skipped)return {label:"Needs attention",tone:"warn",summary:"Some files were skipped. See the console notifications or diagnostic logs.",result:"Some files skipped"};
+    if(x.deferred)return {label:"Waiting for game to close",tone:"warn",summary:"Some saves will be checked again after the game closes.",result:"Waiting for game to close"};
+    return {label:"Backups active",tone:"ok",summary:x.copied?"New or changed files were saved successfully.":"No changes needed to be saved during the last check.",result:"Check completed"};
+  }
   function status(){
     var sequence=++statusSequence;
     request("/api/status").then(function(r){return r.json();}).then(function(x){
@@ -259,41 +282,41 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       text("payloadVersion",x.version||"Unknown version");
       displayUpdate(x);
       var badge=byId("overall");
-      badge.className="pill "+(x.usbOnline?"ok":"bad");
-      badge.textContent=!x.usbOnline?"USB unavailable":x.running?"Backup in progress":"Protection active";
-      text("lastRun",x.hasRun?date(x.lastRun):"Pending");
+      var presentation=backupPresentation(x);
+      badge.className="pill "+presentation.tone;
+      badge.textContent=presentation.label;
+      text("lastRun",x.hasRun?date(x.lastRun):"Not yet");
       text("usbFree",x.usbOnline?size(x.usbFree):"Unavailable");
       text("usbTotal",x.usbOnline?size(x.usbTotal)+" total":"Connect your USB backup drive");
-      text("usbCurrent",x.usbOnline?(x.usbDevice||""):"Not mounted");
+      text("usbCurrent",x.usbOnline?(x.usbDevice?"Drive: "+x.usbDevice:""):"USB unavailable");
       var notice=byId("activityNotice"),busy=!!(x.usbMoving || x.running);
       notice.hidden=!busy&&x.usbOnline;
       if(x.usbMoving){
         var progress=x.usbPercent>0?" · "+x.usbPercent+"%":"";
-        badge.textContent="Transferring backups"+progress;
+        badge.textContent="Moving backups"+progress;
         notice.textContent="USB backup transfer in progress"+progress+
           ". You can view the dashboard and logs; Settings is temporarily disabled.";
       } else if(x.running) {
         notice.textContent="Backup in progress. You can view the dashboard and logs; Settings is temporarily disabled.";
       } else if(!x.usbOnline) {
-        notice.textContent="Backup USB unavailable. "+(x.usbDiagnostic||"Backups paused.")+(x.usbErrno?" (errno "+x.usbErrno+")":"")+". Backups and Settings are paused.";
+        notice.textContent="Backups and Settings are paused until the backup USB is available. "+(x.usbDiagnostic||"")+(x.usbErrno?" (error "+x.usbErrno+")":"");
       }
       syncBusyEditing(busy||!x.usbOnline);
-      text("interval",x.interval?x.interval+" s":"—");
+      text("interval",frequency(x.interval));
       text("files",x.hasRun?String(x.copied):"—");
-      text("bytes",x.hasRun?size(x.bytes)+" copied":"No recent data");
-      text("skipped",String(x.skipped));
-      text("failed",String(x.failed));
-      text("snapshot",x.snapshot>0?"Created":x.snapshot<0?"Failed":"Unchanged");
-      var description=x.failed?"Last pass included backup failures. Check the console notifications and logs.":
-                      x.deferred?"Some saves are waiting for the game to close.":
-                      x.skipped?"Some data was skipped. Check the console notifications.":
-                      x.running?"Backup check is in progress.":
-                      x.copied?"Last backup finished.":"No changes in the last pass.";
-      text("passSummary",x.hasRun||x.running?description:"Waiting for the first backup pass.");
-      text("lastResult",x.failed?"Problems detected":x.deferred?"Some saves deferred":x.hasRun?"Last check completed":"Starting…");
+      text("bytes",x.hasRun?(x.copied?size(x.bytes)+" saved":"No files copied"):"No backup data yet");
+      text("skipped",x.hasRun?String(x.skipped):"—");
+      text("failed",x.hasRun?String(x.failed):"—");
+      text("snapshot",!x.hasRun?"—":x.snapshot>0?"Created":x.snapshot<0?"Failed":"No new snapshot");
+      byId("skipped").className=x.hasRun&&x.skipped?"status-warn":"";
+      byId("failed").className=x.hasRun&&x.failed?"status-error":"";
+      byId("snapshot").className=x.hasRun&&x.snapshot<0?"status-error":x.hasRun&&x.snapshot>0?"status-good":"";
+      text("passSummary",presentation.summary);
+      text("lastResult",presentation.result);
     }).catch(function(){
       if(sequence!==statusSequence)return;
-      var badge=byId("overall");badge.className="pill bad";badge.textContent="Disconnected";
+      var badge=byId("overall");badge.className="pill bad";badge.textContent="Connection lost";
+      text("passSummary","Cannot reach the PS5. The information shown may be out of date.");
     });
   }
   /* Legacy TSV stays intact. Only meaningful events are presented; repeated
@@ -434,7 +457,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       button.addEventListener("click",function(){openBrowser(root,day,ancestor);});
       trail.appendChild(button);
     });
-    if(!state.path || changed)text(root+"Summary","Loading file inventory…");
+    if(!state.path || changed)text(root+"Summary","Loading backup contents…");
     if(root==="live"||state.date)loadTree(root,false);
   }
   function loadTree(root,more){
@@ -444,7 +467,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     if(more && state.next)url+="&after="+encodeURIComponent(state.next);
     if(!more){
       byId(root+"Items").textContent="";
-      addExplorerMessage(root+"Items","Loading directory…");
+      addExplorerMessage(root+"Items","Loading folder…");
     }
     byId(root+"More").hidden=true;
     request(url).then(function(r){return r.json();}).then(function(result){
@@ -473,11 +496,11 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
         request(backupQuery(state,"/api/summary")).then(function(r){return r.json();}).then(function(data){
           if(version!==state.version)return;
           var desc=data.files+" files · "+data.dirs+" folders · "+size(data.bytes);
-          desc+=data.complete?" · Filesystem inventory":" · Partial inventory (limit or unreadable entry)";
+          desc+=data.complete?"":" · Some items could not be counted";
           text(root+"Summary",desc);
         }).catch(function(){
           if(version===state.version)
-            text(root+"Summary","Inventory unavailable; file navigation is still possible.");
+            text(root+"Summary","File totals are unavailable. You can still browse folders.");
         });
       }
     }).catch(function(){
@@ -500,7 +523,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   function setEditingState(enabled){
     var button=byId("requestPair");
     button.disabled=enabled || settingsBusy;
-    button.textContent=enabled?"Editing already enabled":"Unlock editing on PS5";
+    button.textContent=enabled?"Settings unlocked":"Unlock settings";
     byId("pairForm").hidden=true;
     byId("settingsForm").hidden=!enabled;
     byId("advanced").hidden=!enabled;
@@ -512,7 +535,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       if(error.status!==403 || sessionToken!==checked)return;
       sessionToken="";
       setEditingState(false);
-      text("pairMessage","Editing session expired. Unlock editing on PS5 again.");
+      text("pairMessage","Settings are locked again. Request a new code on your PS5.");
     });
   }
   var boolKeys=["backup_notifications_in_game","backup_ps4_saves","backup_ps5_saves","backup_encrypted_saves","backup_ps4_trophies","backup_ps5_trophies"];
@@ -549,7 +572,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       }
       select.value=desired;
     }).catch(function(){
-      text("saveMessage","USB device list is unavailable. Reopen Settings to retry.");
+      text("saveMessage","USB drives could not be listed. Reopen Settings to try again.");
     });
   }
   function configuration(){
@@ -571,7 +594,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
           var opt=document.createElement("option");opt.value=value;opt.textContent=value+" (custom)";el.appendChild(opt);el.value=value;
         } else el.value=value;
       });
-    }).catch(function(){text("config","backup.conf is not available.");});
+    }).catch(function(){text("config","The configuration file is unavailable.");});
   }
   function post(path,body,extra){
     var headers={"X-PS5Save-Request":"1","Content-Type":"text/plain; charset=utf-8"};
@@ -611,13 +634,13 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
         if(/changed elsewhere|USB selection expired or changed/i.test(error.message))configuration();
         if(/Pair this browser with the PS5/i.test(error.message)){
           sessionToken="";setEditingState(false);
-          text("pairMessage","Editing session expired. Unlock editing on PS5 again.");
+          text("pairMessage","Settings are locked again. Request a new code on your PS5.");
         }
       });
   }
   byId("requestPair").addEventListener("click",function(){
     if(sessionToken){
-      text("pairMessage","Editing already enabled in this browser.");
+      text("pairMessage","Settings unlocked in this browser.");
       return;
     }
     var button=byId("requestPair");
@@ -635,7 +658,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       sessionToken=token;
       setEditingState(true);
       byId("pairCode").value="";
-      text("pairMessage","Editing enabled in this browser.");configuration();
+      text("pairMessage","Settings unlocked in this browser.");configuration();
     }).catch(function(error){text("pairMessage",error.message);});
   });
   byId("preferences").addEventListener("submit",function(event){
@@ -644,7 +667,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     var form=byId("preferences"),result=configSource;
     if(!form.checkValidity()){
       if(form.reportValidity)form.reportValidity();
-      text("saveMessage","Check the empty or invalid settings before saving.");
+      text("saveMessage","Complete the required fields with valid values before saving.");
       return;
     }
     keys.forEach(function(key){
@@ -668,10 +691,22 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       if(selected==="settings"){configuration();verifyEditorSession();}
     });
   });
-  byId("viewLogs").addEventListener("click",function(){
-    var el=byId("logs");el.hidden=false;el.textContent="Loading…";
-    request("/api/logs").then(function(r){return r.text();}).then(function(s){el.textContent=s||"No recent entries.";}).catch(function(){el.textContent="No diagnostic logs are available.";});
-  });
+  var logRequest=0;
+  function toggleLogs(){
+    var el=byId("logs"),button=byId("viewLogs"),opening=el.hidden;
+    var requestId=++logRequest;
+    el.hidden=!opening;
+    button.textContent=opening?"Close logs":"View logs";
+    button.setAttribute("aria-expanded",opening?"true":"false");
+    if(!opening)return Promise.resolve();
+    el.textContent="Loading logs…";
+    return request("/api/logs").then(function(r){return r.text();}).then(function(s){
+      if(requestId===logRequest&&!el.hidden)el.textContent=s||"No log entries yet.";
+    }).catch(function(){
+      if(requestId===logRequest&&!el.hidden)el.textContent="Logs are unavailable. Check your backup USB and try again.";
+    });
+  }
+  byId("viewLogs").addEventListener("click",toggleLogs);
   byId("historyToggle").addEventListener("click",function(){historyExpanded=!historyExpanded;renderHistory();});
   byId("checkUpdate").addEventListener("click",function(){
     if(updatePosting||byId("checkUpdate").disabled)return;

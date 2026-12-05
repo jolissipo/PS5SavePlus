@@ -21,9 +21,9 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 ## Get started
 
 1. Connect a writable **exFAT USB drive** with enough space for your saves.
-2. Download **[PS5Save+ v0.1.5-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.5-alpha)** and load the ELF with a compatible PS5 payload loader.
+2. Download **[PS5Save+ v0.1.6-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.6-alpha)** and load the ELF with a compatible PS5 payload loader.
 3. Open the **PS5Save+** shortcut on the console, or visit `http://<PS5-IP>:8755/` from your local network.
-4. To change options, select **Settings → Unlock editing on PS5** and enter the six-digit code shown on the console.
+4. To change options, select **Settings → Unlock settings** and enter the six-digit code shown on the console.
 
 Backups start automatically when the payload launches, then run at the configured interval (30 seconds by default). The dashboard stays available during backups and USB transfers, while **Settings is temporarily disabled** until the operation finishes.
 
@@ -101,7 +101,7 @@ A transfer to another USB drive preserves the original data until the destinatio
 
 ## Important notes
 
-- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.5-alpha requires physical-console validation of the corrected USB I/O and new HTTPS/loader path. Other firmware versions have not been verified here.
+- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.6-alpha requires physical-console validation of the corrected USB I/O and new HTTPS/loader path. Other firmware versions have not been verified here.
 - **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5save/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
 - **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
 - **Access:** the dashboard uses HTTP on port **8755**. Keep it on a trusted local network; do not expose it to the internet.

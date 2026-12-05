@@ -141,7 +141,7 @@ console.log("PASS Settings lock during backup checks and USB transfers");
 /* The editing indicator belongs to this page's token, not a global console
  * flag. Another browser starts locked and can authorize independently. */
 const editorNodes={
-  requestPair:{disabled:false,textContent:"Unlock editing on PS5"},
+  requestPair:{disabled:false,textContent:"Unlock settings"},
   pairForm:{hidden:false},settingsForm:{hidden:true},advanced:{hidden:true}
 };
 context.byId = id => editorNodes[id];
@@ -150,17 +150,17 @@ vm.runInContext(extractFunction("setEditingState","verifyEditorSession"),context
   {filename:"dashboard-editor-state.js"});
 context.setEditingState(true);
 assert.equal(editorNodes.requestPair.disabled,true);
-assert.equal(editorNodes.requestPair.textContent,"Editing already enabled");
+assert.equal(editorNodes.requestPair.textContent,"Settings unlocked");
 assert.equal(editorNodes.pairForm.hidden,true);
 assert.equal(editorNodes.settingsForm.hidden,false);
 assert.equal(editorNodes.advanced.hidden,false);
 context.setEditingState(false);
 assert.equal(editorNodes.requestPair.disabled,false);
-assert.equal(editorNodes.requestPair.textContent,"Unlock editing on PS5");
+assert.equal(editorNodes.requestPair.textContent,"Unlock settings");
 assert.equal(editorNodes.pairForm.hidden,true);
 assert.equal(editorNodes.settingsForm.hidden,true);
 assert.equal(editorNodes.advanced.hidden,true);
-assert.match(html,/if\(sessionToken\)\{\s*text\("pairMessage","Editing already enabled in this browser\."\)/);
+assert.match(html,/if\(sessionToken\)\{\s*text\("pairMessage","Settings unlocked in this browser\."\)/);
 assert.match(html,/post\("\/api\/session","",\{"X-PS5Save-Session":checked\}\)/);
 assert.match(html,/error\.status!==403/);
 console.log("PASS editing button state and browser-local token validation");
@@ -188,3 +188,63 @@ assert.doesNotMatch(html,/<h2>Software updates<\/h2>/);
 assert.match(html,/historyExpanded\?25:5/);
 assert.match(html,/post\("\/api\/update",""\)/);
 console.log("PASS concise activity, legacy filtering, grouped failures and compact update button");
+
+vm.runInContext(extractFunction("frequency","status"),context);
+assert.equal(context.frequency(30),"Every 30 seconds");
+assert.equal(context.frequency(60),"Every 1 minute");
+assert.equal(context.frequency(3600),"Every 1 hour");
+assert.equal(context.frequency(0),"—");
+const healthy={usbOnline:true,hasRun:true,copied:0,failed:0,skipped:0};
+assert.equal(context.backupPresentation(healthy).label,"Backups active");
+assert.equal(context.backupPresentation({...healthy,usbOnline:false}).label,"Backups paused");
+assert.equal(context.backupPresentation({...healthy,running:true,failed:1}).label,"Backup in progress");
+assert.equal(context.backupPresentation({...healthy,usbMoving:true}).label,"Moving backups");
+assert.equal(context.backupPresentation({...healthy,hasRun:false}).label,"Starting");
+assert.equal(context.backupPresentation({...healthy,snapshot:-1}).label,"Needs attention");
+assert.equal(context.backupPresentation({...healthy,failed:1}).tone,"bad");
+assert.equal(context.backupPresentation({...healthy,skipped:1}).tone,"warn");
+assert.equal(context.backupPresentation({...healthy,deferred:true}).label,"Waiting for game to close");
+assert.match(html,/<h2>Backup status<\/h2>/);
+assert.doesNotMatch(html,/<h2>Latest pass<\/h2>/);
+const logNodes={logs:{hidden:true,textContent:""},viewLogs:{textContent:"View logs",attrs:{},setAttribute(key,value){this.attrs[key]=value;}}};
+const requests=[];
+context.byId=id=>logNodes[id];
+context.request=path=>{
+  assert.equal(path,"/api/logs");
+  return new Promise((resolve,reject)=>requests.push({resolve,reject}));
+};
+const logStart=html.indexOf("  var logRequest=0;");
+const logEnd=html.indexOf('  byId("viewLogs").addEventListener',logStart);
+assert.ok(logStart>=0&&logEnd>logStart);
+vm.runInContext(html.slice(logStart,logEnd),context);
+(async()=>{
+  const first=context.toggleLogs();
+  assert.equal(logNodes.logs.hidden,false);
+  assert.equal(logNodes.viewLogs.textContent,"Close logs");
+  assert.equal(logNodes.viewLogs.attrs["aria-expanded"],"true");
+  await context.toggleLogs();
+  assert.equal(logNodes.logs.hidden,true);
+  assert.equal(logNodes.viewLogs.textContent,"View logs");
+  assert.equal(logNodes.viewLogs.attrs["aria-expanded"],"false");
+  assert.equal(requests.length,1,"closing does not fetch");
+  const second=context.toggleLogs();
+  requests[1].resolve({text:()=>Promise.resolve("new entries")});
+  await second;
+  requests[0].resolve({text:()=>Promise.resolve("stale entries")});
+  await first;
+  assert.equal(logNodes.logs.textContent,"new entries");
+  await context.toggleLogs();
+  const third=context.toggleLogs();
+  requests[2].reject(Error("unavailable"));
+  await third;
+  assert.match(logNodes.logs.textContent,/Logs are unavailable/);
+  assert.equal(logNodes.viewLogs.textContent,"Close logs");
+  await context.toggleLogs();
+  const fourth=context.toggleLogs();
+  requests[3].resolve({text:()=>Promise.resolve("")});
+  await fourth;
+  assert.equal(logNodes.logs.textContent,"No log entries yet.");
+  await context.toggleLogs();
+  assert.equal(logNodes.logs.hidden,true);
+  console.log("PASS backup status wording, frequency and accessible log toggle with stale-response protection");
+})().catch(error=>{console.error(error);process.exitCode=1;});
