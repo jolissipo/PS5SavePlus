@@ -20,7 +20,7 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 ## Get started
 
 1. Connect a writable **exFAT USB drive** with enough space for your saves.
-2. Download **[PS5Save+ v0.1.2-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.2-alpha)** and load the ELF with a compatible PS5 payload loader.
+2. Download **[PS5Save+ v0.1.3-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.3-alpha)** and load the ELF with a compatible PS5 payload loader.
 3. Open the **PS5Save+** shortcut on the console, or visit `http://<PS5-IP>:8755/` from your local network.
 4. To change options, select **Settings → Unlock editing on PS5** and enter the six-digit code shown on the console.
 
@@ -49,6 +49,7 @@ PS5Save+ creates `backup.conf` automatically on the selected USB drive if it doe
 ```ini
 # Destination and backup frequency
 backup_usb_device=auto
+backup_debug_logs=false
 backup_interval_seconds=30
 
 # Console notifications
@@ -75,7 +76,8 @@ daily_snapshots_to_keep=3
 
 The complete file, including examples for other emulators, is available in [`backup.conf`](backup.conf). The key settings are:
 
-- **USB drive:** `auto` prefers an existing backup installation. Alternatively, specify a mounted drive such as `/mnt/usb1`; changing drives starts a verified transfer.
+- **USB drive:** `auto` keeps the remembered backup installation even when the console renumbers its mount point. Use Settings to select a currently listed destination and request a verified transfer. A saved legacy `/mnt/usbN` value is not a migration command. If the selected USB is absent, backups pause until it returns, including after a reboot.
+- **Diagnostic logs:** `backup_debug_logs=true` enables detailed metadata, progress and recopy diagnostics; default `false` keeps the event log concise.
 - **Check interval:** `backup_interval_seconds` accepts **30–3600 seconds**. The first check runs when the payload starts.
 - **Notifications:** choose `all`, `errors` or `off`. Set `backup_notifications_in_game=true` to allow routine notifications during gameplay.
 - **What to back up:** each PS4/PS5 saves, encrypted saves and trophies option accepts `true` or `false`.
@@ -88,11 +90,12 @@ The complete file, including examples for other emulators, is available in [`bac
 
 **Be careful:** **Save entire configuration** saves the whole edited file, not just one option. Preserve the existing settings and custom paths, use the correct `key=value` format for named options, and check paths before saving. Invalid settings or paths are rejected; after a successful save, the previous configuration is kept as `backup.conf.bak`. For ordinary changes, use the standard dashboard controls instead.
 
-A transfer to another USB drive preserves the original data until the destination has been verified. If the transfer stops, the next attempt checks the temporary files before reusing or replacing them. An existing backup installation on the destination is never overwritten.
+A transfer to another USB drive preserves the original data until the destination has been verified and its new identity recorded. USB file operations are bound to opened mount directories; a topology change interrupts the operation rather than following the reassigned mount path. If the transfer stops, the next attempt checks the temporary files before reusing or replacing them. An existing backup installation on the destination is never overwritten.
 
 ## Important notes
 
 - **Compatibility:** tested on PS5 firmware **11.60**, including recovery after rest mode. Other firmware versions have not been verified here.
+- **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5save/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
 - **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
 - **Access:** the dashboard uses HTTP on port **8755**. Keep it on a trusted local network; do not expose it to the internet.
 - **Incremental checks:** device ID changes after reboot or USB remount do not by themselves force a new backup. Ordinary files with ambiguous metadata changes are checked byte-for-byte before reuse. Decrypted saves use the upstream v4 image-stamp policy (size, mtime and inode); this is not a full integrity scan. Existing indexes and snapshots remain compatible.

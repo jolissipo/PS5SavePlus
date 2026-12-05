@@ -526,7 +526,7 @@ test_progress(void) {
   assert(progress_interval_for(5, 30) == 3 * PROGRESS_INTERVAL_SECONDS);
 
   write_text(ACTIVITY_PATH, "PPSA12345\n");
-  cycle_with_config("backup_notifications_in_game=false\n");
+  cycle_with_config("backup_notifications_in_game=false\nbackup_debug_logs=true\n");
   progress_reset();
   progress_plan(1);
   progress_begin(100);
@@ -762,6 +762,18 @@ test_incremental_remount(void) {
   expect_file(dst, "original");
   assert(!g_last_cycle_unchanged);
   assert(!run_cycle(0) && g_last_cycle_unchanged);
+  assert(!log_contains("Metadata drift accepted"));
+  assert(!log_contains("Recopy reasons"));
+  assert(!log_contains("Backup up to date ("));
+  notify_progress(37);
+  assert(!log_contains("37%"));
+  FILE *config_file=fopen(CONF_PATH,"a");
+  assert(config_file && fputs("backup_debug_logs=true\n",config_file)>=0 &&
+         !fclose(config_file));
+  assert(!run_cycle(0) && g_last_cycle_unchanged);
+  assert(log_contains("DEBUG: Backup up to date"));
+  notify_progress(37);
+  assert(log_contains("DEBUG: Backup progress: 37%"));
 }
 
 int

@@ -367,7 +367,8 @@ static int editor_validate(const char *text, size_t length) {
           ok = !strcmp(equal, "auto") ||
                (strlen(equal) == 9 && !strncmp(equal, "/mnt/usb", 8) &&
                 equal[8] >= '0' && equal[8] <= '7');
-        else if(!strcmp(key, "backup_notifications_in_game") ||
+        else if(!strcmp(key, "backup_debug_logs") ||
+                !strcmp(key, "backup_notifications_in_game") ||
                 !strcmp(key, "backup_ps4_saves") ||
                 !strcmp(key, "backup_ps5_saves") ||
                 !strcmp(key, "backup_encrypted_saves") ||
@@ -458,34 +459,51 @@ static void editor_save_unlocked(int fd, const char *headers,
     return;
   }
 #ifdef PS5SAVE_DYNAMIC_STORAGE
-  /* Explicit destinations must be mounted writable USB devices. Never
-   * accept a path within /data or any other internal filesystem. */
-  char *draft = malloc(len + 1);
-  if(!draft) {free(old);dashboard_text(fd, 503, "Insufficient memory.");return;}
-  memcpy(draft, body, len);draft[len] = 0;
-  char *saveptr = NULL;
-  for(char *line = strtok_r(draft, "\n", &saveptr);line;
-      line = strtok_r(NULL, "\n", &saveptr)) {
-    char *key = strstr(line, "backup_usb_device");
-    if(!key) continue;
-    if(key != line) {
-      while(line < key && (*line == ' ' || *line == '\t')) line++;
-      if(line != key) continue;
+  /* A mount name is a one-shot request only. Require a token tied to the
+   * directory offered to this browser, and store auto in backup.conf. */
+  storage_pin_t requested={.fd=-1};
+  char *normalized=malloc(len+5);
+  if(!normalized) {free(old);dashboard_text(fd,503,"Insufficient memory.");return;}
+  memcpy(normalized,body,len); normalized[len]=0;
+  int seen=0,valid=1;
+  char *cursor=normalized;
+  while(*cursor) {
+    char *end=strchr(cursor,'\n');
+    if(!end) end=cursor+strlen(cursor);
+    char *key=cursor;
+    while(key<end && (*key==' ' || *key=='\t')) key++;
+    const char name[]="backup_usb_device";
+    size_t klen=sizeof name-1;
+    if((size_t)(end-key)>=klen && !memcmp(key,name,klen)) {
+      char *eq=key+klen;
+      while(eq<end && (*eq==' ' || *eq=='\t')) eq++;
+      if(eq<end && *eq=='=') {
+        if(++seen>1) {valid=0;break;}
+        char *value=eq+1;
+        while(value<end && (*value==' ' || *value=='\t')) value++;
+        char *tail=end;
+        while(tail>value && (tail[-1]==' ' || tail[-1]=='\t' || tail[-1]=='\r')) tail--;
+        size_t vlen=(size_t)(tail-value);
+        if(vlen!=4 || memcmp(value,"auto",4)) {
+          char path[PATH_MAX],token[STORAGE_ID_LEN+2];
+          if(vlen>=sizeof path) {valid=0;break;}
+          memcpy(path,value,vlen);path[vlen]=0;
+          if(editor_header(headers,"X-PS5Save-USB-Token",token,sizeof token)!=1 ||
+             storage_capture_offer(path,token,&requested)) {valid=0;break;}
+          memmove(value+4,tail,strlen(tail)+1);
+          memcpy(value,"auto",4);
+          end-=vlen-4;
+        }
+      }
     }
-    char *eq = strchr(key, '=');
-    if(!eq) continue;
-    eq++;
-    while(*eq == ' ' || *eq == '\t') eq++;
-    char *end = eq + strlen(eq);
-    while(end > eq && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
-      *--end = 0;
-    if(strcmp(eq, "auto") && !storage_usb_online(eq, NULL, NULL)) {
-      free(draft);free(old);
-      dashboard_text(fd, 422, "Selected USB is not mounted or writable.");
-      return;
-    }
+    cursor=*end?end+1:end;
   }
-  free(draft);
+  if(!valid) {
+    storage_pin_close(&requested);free(normalized);free(old);
+    dashboard_text(fd,409,"USB selection expired or changed. Reload Settings and select the destination again.");
+    return;
+  }
+  body=normalized;len=strlen(normalized);
 #endif
   /* Retain one previous version on the same USB. Writes are completed to
    * separate temp files and atomically renamed. Readers never see half a file.
@@ -499,10 +517,18 @@ static void editor_save_unlocked(int fd, const char *headers,
   free(old);
   if(!backup_saved ||
      !editor_atomic_file(CONF_PATH, ".part", body, len)) {
+    #ifdef PS5SAVE_DYNAMIC_STORAGE
+    storage_pin_close(&requested);free(normalized);
+    #endif
     dashboard_text(fd, 503, "Could not save safely; original configuration preserved.");
     return;
   }
-  logq("PS5Save+ dashboard: backup.conf updated (previous saved as backup.conf.bak)");
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+  free(normalized);
+  storage_pin_close(&storage_pending_pin);
+  storage_pending_pin=requested;
+#endif
+  logq("Configuration updated through dashboard.");
   dashboard_text(fd, 200, "Configuration saved. Applies on the next backup check.");
 }
 

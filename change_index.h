@@ -86,13 +86,13 @@ static void
 drift_report(void) {
   if(drift.src_dev || drift.src_ctime || drift.dst_dev || drift.dst_ino ||
      drift.dst_mtime || drift.dst_ctime || drift.verified)
-    logq("Metadata drift accepted: src dev %u, src ctime %u, usb dev %u, "
+    debug_logq("Metadata drift accepted: src dev %u, src ctime %u, usb dev %u, "
          "usb ino %u, usb mtime %u, usb ctime %u; byte-verified %u",
          drift.src_dev, drift.src_ctime, drift.dst_dev, drift.dst_ino,
          drift.dst_mtime, drift.dst_ctime, drift.verified);
   if(drift.no_record || drift.src_content || drift.src_ino ||
      drift.dst_missing || drift.dst_size || drift.verification_failed)
-    logq("Recopy reasons: new %u, src size/mtime %u, src inode %u, "
+    debug_logq("Recopy reasons: new %u, src size/mtime %u, src inode %u, "
          "usb missing %u, usb size %u, verification failed %u",
          drift.no_record, drift.src_content, drift.src_ino,
          drift.dst_missing, drift.dst_size, drift.verification_failed);
@@ -304,6 +304,27 @@ index_load(void) {
     /* Old USB backups were moved by rename(), so their contents and source
      * signatures are still valid. Upgrade only the path prefix inside the
      * persistent cache to avoid re-copying gigabytes of unchanged saves. */
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    /* The cache belongs to the pinned installation, not its mount slot.
+     * Preserve original source AND target signatures on a remap; they
+     * will be checked by the existing v4 incremental verification policy. */
+    size_t mount_prefix=strlen(STORAGE_USB_PREFIX);
+    if(!strncmp(path,STORAGE_USB_PREFIX,mount_prefix) &&
+       path[mount_prefix]>='0' && path[mount_prefix]<='7') {
+      const char *suffix=path+mount_prefix+1;
+      const char *rest=NULL;
+      const char modern[]="/ps5save-plus/backup/";
+      const char legacy[]="/backup/";
+      if(!strncmp(suffix,modern,sizeof modern-1)) rest=suffix+sizeof modern-1;
+      else if(!strncmp(suffix,legacy,sizeof legacy-1)) rest=suffix+sizeof legacy-1;
+      if(rest) {
+        char migrated[PATH_MAX];
+        int length=snprintf(migrated,sizeof migrated,"%s/%s",BACKUP_ROOT,rest);
+        if(length<0 || (size_t)length>=sizeof migrated) {valid=0;break;}
+        if(strcmp(path,migrated)) {strcpy(path,migrated);index_dirty=1;}
+      }
+    }
+#endif
     const size_t old_prefix = strlen(LEGACY_BACKUP_ROOT);
     if(!strncmp(path, LEGACY_BACKUP_ROOT, old_prefix) && path[old_prefix] == '/') {
       char migrated[PATH_MAX];

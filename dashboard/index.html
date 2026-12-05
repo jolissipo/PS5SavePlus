@@ -133,7 +133,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
  <div class="panel" id="settingsForm" hidden><h2>Backup preferences</h2>
  <form id="preferences">
   <label class="field">Backup USB drive
-   <select name="backup_usb_device" id="usbDevice"><option value="auto">Automatic (prefer existing backups)</option></select></label>
+   <select name="backup_usb_device" id="usbDevice"><option value="auto">Automatic (keep selected drive)</option></select></label>
   <p class="small muted">Choose a mounted USB drive. Changing drives transfers the complete ps5save-plus folder, verifies its files and then uses the new USB for future backups. The source is preserved if the transfer cannot finish safely.</p>
   <label class="field">Check every
    <select name="backup_interval_seconds"><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option><option value="3600">1 hour</option></select></label>
@@ -209,9 +209,9 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       text("lastRun",x.hasRun?date(x.lastRun):"Pending");
       text("usbFree",x.usbOnline?size(x.usbFree):"Unavailable");
       text("usbTotal",x.usbOnline?size(x.usbTotal)+" total":"Connect your USB backup drive");
-      text("usbCurrent",x.usbDevice||"");
+      text("usbCurrent",x.usbOnline?(x.usbDevice||""):"Not mounted");
       var notice=byId("activityNotice"),busy=!!(x.usbMoving || x.running);
-      notice.hidden=!busy;
+      notice.hidden=!busy&&x.usbOnline;
       if(x.usbMoving){
         var progress=x.usbPercent>0?" · "+x.usbPercent+"%":"";
         badge.textContent="Transferring backups"+progress;
@@ -219,8 +219,10 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
           ". You can view the dashboard and logs; Settings is temporarily disabled.";
       } else if(x.running) {
         notice.textContent="Backup in progress. You can view the dashboard and logs; Settings is temporarily disabled.";
+      } else if(!x.usbOnline) {
+        notice.textContent="Backup USB unavailable. Backups and Settings are paused until it returns.";
       }
-      syncBusyEditing(busy);
+      syncBusyEditing(busy||!x.usbOnline);
       text("interval",x.interval?x.interval+" s":"—");
       text("files",x.hasRun?String(x.copied):"—");
       text("bytes",x.hasRun?size(x.bytes)+" copied":"No recent data");
@@ -376,7 +378,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       if(explorers[root].next)loadTree(root,true);
     });
   });
-  var sessionToken="",configSource="",configVersion="";
+  var sessionToken="",configSource="",configVersion="",usbTokens={};
   function setEditingState(enabled){
     var button=byId("requestPair");
     button.disabled=enabled || settingsBusy;
@@ -411,12 +413,14 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   function usbOptions(configured){
     request("/api/usb-devices").then(function(r){return r.json();}).then(function(data){
       var select=byId("usbDevice"),desired=configured||"auto";
+      usbTokens={};
       select.textContent="";
       var automatic=document.createElement("option");
       automatic.value="auto";automatic.textContent="Automatic · keep existing backup drive";
       select.appendChild(automatic);
       (data.drives||[]).forEach(function(d){
         var opt=document.createElement("option");opt.value=d.path;
+        if(d.token)usbTokens[d.path]=d.token;
         opt.textContent=d.path+" · "+size(d.free)+" free / "+size(d.total);
         if(d.path===data.current)opt.textContent+=" · current";
         select.appendChild(opt);
@@ -435,8 +439,9 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
                  request("/api/config-version").then(function(r){return r.text();})])
     .then(function(v){
       configSource=v[0];configVersion=v[1].trim();text("config",configSource);
-      byId("rawConfig").value=configSource;
+      byId("rawConfig").value=replaceKey(configSource,"backup_usb_device","auto");
       var values=parseConfigurationValues(configSource);
+      values.backup_usb_device="auto";
       var form=byId("preferences");
       usbOptions(values.backup_usb_device);
       keys.forEach(function(key){
@@ -472,11 +477,20 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   }
   function saveConfiguration(newValue,outputId){
     text(outputId,"Saving…");
-    post("/api/config",newValue,{"X-PS5Save-Session":sessionToken,"X-PS5Save-Version":configVersion})
+    var headers={"X-PS5Save-Session":sessionToken,"X-PS5Save-Version":configVersion};
+    var target=parseConfigurationValues(newValue).backup_usb_device;
+    if(target&&target!=="auto"){
+      if(!usbTokens[target]){
+        text(outputId,"USB selection unavailable. Reopen Settings and select the destination again.");
+        return;
+      }
+      headers["X-PS5Save-USB-Token"]=usbTokens[target];
+    }
+    post("/api/config",newValue,headers)
       .then(function(message){text(outputId,message);configuration();})
       .catch(function(error){
         text(outputId,error.message);
-        if(/changed elsewhere/i.test(error.message))configuration();
+        if(/changed elsewhere|USB selection expired or changed/i.test(error.message))configuration();
         if(/Pair this browser with the PS5/i.test(error.message)){
           sessionToken="";setEditingState(false);
           text("pairMessage","Editing session expired. Unlock editing on PS5 again.");

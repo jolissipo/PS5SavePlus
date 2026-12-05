@@ -185,7 +185,7 @@ static void dashboard_text(int fd, int status, const char *msg) {
 #include "dashboard_editor.h"
 
 static void dashboard_usb_list(int fd) {
-  char output[2000];
+  char output[3000];
   size_t used = 0;
   int n = snprintf(output, sizeof output,
     "{\"current\":\"%s\",\"moving\":%s,\"drives\":[",
@@ -206,11 +206,12 @@ static void dashboard_usb_list(int fd) {
   for(int i = 0; i < STORAGE_USB_SLOTS; i++) {
     char mount[32];
     uint64_t free_bytes, total_bytes;
+    char token[STORAGE_ID_LEN+1];
     snprintf(mount, sizeof mount, "/mnt/usb%d", i);
-    if(!storage_usb_online(mount, &free_bytes, &total_bytes)) continue;
+    if(storage_offer_device(mount,token,&free_bytes,&total_bytes)) continue;
     n = snprintf(output + used, sizeof output - used,
-       "%s{\"path\":\"%s\",\"free\":%llu,\"total\":%llu}",
-       count++ ? "," : "", mount, (unsigned long long)free_bytes,
+       "%s{\"path\":\"%s\",\"token\":\"%s\",\"free\":%llu,\"total\":%llu}",
+       count++ ? "," : "", mount, token, (unsigned long long)free_bytes,
        (unsigned long long)total_bytes);
     if(n < 0 || (size_t)n >= sizeof output - used) {
       dashboard_text(fd, 503, "Too many USB drives"); return;
@@ -460,6 +461,9 @@ static void dashboard_request(int fd) {
    * A file read at the instant of drive switch may need one retry; neither
    * the home page nor diagnostics should be hidden behind an HTTP error. */
   if(!strcmp(method, "GET")) {
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    pthread_mutex_lock(&storage_view_lock);
+#endif
     if(!strcmp(path, "/") || !strcmp(path, "/index.html")) {
       dashboard_respond(fd, 200, "text/html; charset=utf-8",
                         (const char *)dashboard_html, dashboard_html_size);
@@ -474,6 +478,9 @@ static void dashboard_request(int fd) {
     else if(!strcmp(path, "/api/history")) dashboard_serve_file(fd, DASHBOARD_HISTORY);
     else if(!strcmp(path, "/api/logs")) dashboard_serve_log_tail(fd);
     else dashboard_text(fd, 404, "Not found");
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    pthread_mutex_unlock(&storage_view_lock);
+#endif
     return;
   }
   if(strcmp(method, "POST") ||

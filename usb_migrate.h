@@ -35,7 +35,7 @@ static int usb_transfer_file(const char *source, const char *target,
 
 static int usb_transfer_tree(const char *source, const char *target,
                              unsigned depth) {
-  if(depth >= USB_MIGRATION_DEPTH) return -1;
+  if(depth >= USB_MIGRATION_DEPTH || !storage_operation_online()) return -1;
   if(mkdir(target, 0700) && errno != EEXIST) return -1;
   struct stat dest_dir;
   if(lstat(target, &dest_dir) || !S_ISDIR(dest_dir.st_mode)) return -1;
@@ -72,6 +72,7 @@ static int usb_compare_file(const char *from, const char *to,
   unsigned char a[32768], b[32768];
   int result = 0;
   for(;;) {
+    if(!storage_operation_online()) {result=-1;break;}
     ssize_t n = read(f, a, sizeof a);
     if(n < 0 && errno == EINTR) continue;
     if(n < 0) {result = -1;break;}
@@ -99,7 +100,7 @@ static int usb_compare_file(const char *from, const char *to,
 
 static int usb_verify_tree(const char *source, const char *target,
                             unsigned depth) {
-  if(depth >= USB_MIGRATION_DEPTH) return -1;
+  if(depth >= USB_MIGRATION_DEPTH || !storage_operation_online()) return -1;
   DIR *d = opendir(source);
   if(!d) return -1;
   int result = 0;
@@ -131,7 +132,9 @@ static int usb_verify_tree(const char *source, const char *target,
   errno = 0;
   while(!result && (entry = readdir(staged))) {
     if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
-       (!depth && !strcmp(entry->d_name, USB_STAGE_MARK))) continue;
+       (!depth && (!strcmp(entry->d_name, USB_STAGE_MARK) ||
+                   !strcmp(entry->d_name, STORAGE_ACTIVE_MARKER) ||
+                   !strcmp(entry->d_name, STORAGE_ACTIVE_MARKER ".part")))) continue;
     char from[PATH_MAX];
     struct stat expected;
     if(snprintf(from, sizeof from, "%s/%s", source, entry->d_name) >=
@@ -168,7 +171,7 @@ static int usb_migrate_to_unlocked(const char *target) {
     return -1;
   }
   if(!strcmp(target, USB_ROOT)) return 0;
-  if(!storage_usb_online(USB_ROOT, NULL, NULL)) {
+  if(!storage_operation_online()) {
     snprintf(storage_move_error, sizeof storage_move_error,
              "Source USB is not mounted.");
     return -1;
@@ -223,6 +226,7 @@ static int usb_migrate_to_unlocked(const char *target) {
   atomic_store(&storage_migrating, 1);
   usb_transfer_notice(0, notice);
   int ok = 0;
+  char next_id[STORAGE_ID_LEN+1];
   if(recovering || !mkdir(stage, 0700)) {
     char marker[PATH_MAX];
     snprintf(marker, sizeof marker, "%s/%s", stage, USB_STAGE_MARK);
@@ -245,15 +249,22 @@ static int usb_migrate_to_unlocked(const char *target) {
 #endif
       int verified = !usb_transfer_tree(source, stage, 0) &&
           !usb_verify_tree(source, stage, 0) &&
-          storage_usb_online(USB_ROOT, NULL, NULL) &&
-          storage_usb_online(target, NULL, NULL);
+          storage_operation_online();
 #ifndef PS5SAVE_USB_TEST
       progress_finish();
       progress_stop(); /* Join the worker before any terminal toast. */
 #endif
-      if(verified) {
-        sync();
-        if(!rename(stage, destination)) ok = 1;
+      if(verified && !storage_random_id(next_id)) {
+        /* Assign a NEW installation ID before publishing the verified
+         * destination. If power fails here the source remains authoritative. */
+        int dir=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+        if(dir>=0) {
+          int marker_ok=!storage_write_id(dir,STORAGE_ACTIVE_MARKER,next_id);
+          close(dir);
+          sync();
+          if(marker_ok && storage_operation_online() &&
+             !rename(stage,destination)) ok=1;
+        }
       }
     }
   }
@@ -265,32 +276,33 @@ static int usb_migrate_to_unlocked(const char *target) {
     return -1; /* The marked staging directory is recoverable on next try. */
   }
 
-  /* Both volumes must still be mounted after the staging commit. */
-  if(!storage_usb_online(USB_ROOT, NULL, NULL) ||
-     !storage_usb_online(target, NULL, NULL)) {
-    snprintf(storage_move_error, sizeof storage_move_error,
-             "USB disconnected during transfer. Original preserved.");
-    atomic_store(&storage_migrating, 0);
+  /* Never remove source data until the destination identity is committed
+   * to the console's persistent selection. Recheck both held mounts. */
+  if(!storage_operation_online()) {
+    snprintf(storage_move_error,sizeof storage_move_error,
+             "USB remapped or disconnected during transfer. Original preserved.");
+    atomic_store(&storage_migrating,0);
     return -1;
   }
-  /* All source data is still present here. Commit the new mount selection. */
-  char old_backup[PATH_MAX];
-  snprintf(old_backup, sizeof old_backup, "%s", BACKUP_ROOT);
-  storage_set_paths(target);
-  char stage_marker[PATH_MAX], active[PATH_MAX];
-  snprintf(stage_marker, sizeof stage_marker, "%s/%s", STORAGE_ROOT, USB_STAGE_MARK);
-  unlink(stage_marker);
-  snprintf(active, sizeof active, "%s/%s", STORAGE_ROOT, STORAGE_ACTIVE_MARKER);
-  unlink(active); /* old marker content named the previous USB mount */
-  index_rebase_usb(old_backup, BACKUP_ROOT);
-  index_save();
-  if(storage_mark_active()) {
-    /* The fully copied target remains intact even if the marker fails. */
-    logq("USB migration: could not save selection marker.");
+  int saved=storage_save_selection(next_id);
+  if(saved==-1) {
+    snprintf(storage_move_error,sizeof storage_move_error,
+             "Could not persist destination identity. Both copies preserved.");
+    atomic_store(&storage_migrating,0);
+    return -1;
   }
-  /* Delete originals only after verified destination data is committed. */
-  if(remove_tree(source)) {
-    logq("USB migration completed, but old backup could not be deleted: %s", source);
+  char old_backup[PATH_MAX];
+  snprintf(old_backup,sizeof old_backup,"%s",BACKUP_ROOT);
+  storage_adopt_target(next_id);
+  char stage_marker[PATH_MAX];
+  snprintf(stage_marker,sizeof stage_marker,"%s/%s",STORAGE_ROOT,USB_STAGE_MARK);
+  unlink(stage_marker);
+  index_rebase_usb(old_backup,BACKUP_ROOT);
+  index_save();
+  /* On an uncertain internal-directory fsync or any topology change,
+   * retain the source. Never clean up through an unpinned mount path. */
+  if(saved==-2 || !storage_operation_online() || remove_tree(source)) {
+    logq("WARNING: USB transfer verified; old backup retained or cleanup incomplete.");
   }
   storage_move_error[0] = 0;
   atomic_store(&storage_migrating, 0);
@@ -298,10 +310,48 @@ static int usb_migrate_to_unlocked(const char *target) {
   usb_transfer_notice(1, "USB transfer complete.");
   return 0;
 }
-static int usb_migrate_to(const char *target) {
-  pthread_mutex_lock(&storage_change_lock);
-  int result = usb_migrate_to_unlocked(target);
-  pthread_mutex_unlock(&storage_change_lock);
-  return result;
+/* Pending offers are owned by the main loop, not by backup.conf. The
+ * target was captured at dashboard submission; a stale slot never becomes
+ * a transfer destination just because it is occupied at execution time. */
+static int usb_migrate_pinned(storage_pin_t *pending) {
+  if(!storage_pin_matches(pending)) {
+    snprintf(storage_move_error,sizeof storage_move_error,
+             "Selected USB changed; select the destination again.");
+    storage_pin_close(pending);return -1;
+  }
+  char target[PATH_MAX];
+  snprintf(target,sizeof target,"%s",pending->path);
+  if(!strcmp(target,USB_ROOT)) {storage_pin_close(pending);return 0;}
+  pthread_mutex_lock(&storage_pin_lock);
+  storage_target_pin=*pending;
+  pending->fd=-1;
+  pthread_mutex_unlock(&storage_pin_lock);
+  int rc=usb_migrate_to_unlocked(target);
+  pthread_mutex_lock(&storage_pin_lock);
+  storage_pin_close(&storage_target_pin);
+  pthread_mutex_unlock(&storage_pin_lock);
+  return rc;
 }
+
+#ifndef PS5SAVE_USB_TEST
+static void usb_migrate_pending(void) {
+  pthread_mutex_lock(&storage_change_lock);
+  if(storage_pending_pin.fd>=0 && usb_migrate_pinned(&storage_pending_pin)) {
+    logq("ERROR: USB transfer failed: %s",storage_move_error);
+    notify_problem(NOTICE_ERROR,"usb-move",NULL,
+                   "USB transfer failed. See dashboard logs.");
+  }
+  pthread_mutex_unlock(&storage_change_lock);
+}
+#else
+/* The fixture captures the chosen directory as a real pending operation. */
+static int usb_migrate_to(const char *target) {
+  storage_pin_t p;
+  if(storage_pin_open(target,&p)) return -1;
+  pthread_mutex_lock(&storage_change_lock);
+  int rc=usb_migrate_pinned(&p);
+  pthread_mutex_unlock(&storage_change_lock);
+  return rc;
+}
+#endif
 #endif

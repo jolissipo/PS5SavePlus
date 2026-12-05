@@ -209,7 +209,7 @@ int sceNotificationSend(int user_id, bool is_logged, const char *payload);
 #ifndef NOTIFICATION_ICON_DIR
 #define NOTIFICATION_ICON_DIR "/user/data/ps5save"
 #endif
-#define PS5SAVE_RELEASE "v0.1.2-alpha"
+#define PS5SAVE_RELEASE "v0.1.3-alpha"
 #define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification-v4.png"
 
 static const char PS5SAVE_VERSION[] = PS5SAVE_RELEASE;
@@ -329,6 +329,8 @@ static char g_abort_why[192];
 
 
 static void logq(const char *fmt, ...);
+static void debug_logq(const char *fmt, ...);
+static atomic_int g_debug_logs;
 static int notification_game_muted(void);
 
 typedef enum { NOTICES_ALL, NOTICES_ERRORS, NOTICES_OFF } notice_mode_t;
@@ -597,7 +599,7 @@ notify_backup_status(int complete, const char *fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(message, sizeof message, fmt, ap);
   va_end(ap);
-  logq("%s", message);
+  debug_logq("%s", message);
   if(!notification_allowed(NOTICE_INFO)) return;
   pthread_mutex_lock(&notification_mutex);
   if(notification_settings.in_game || !notification_game_muted())
@@ -614,6 +616,8 @@ notify_progress(unsigned percent) {
 #include "backup_progress.h"
 
 #ifndef BACKUP_HOST_TEST
+#include "usb_storage.h"
+#include "usb_io.h"
 static atomic_int backup_copy_active;
 #endif
 
@@ -636,6 +640,7 @@ backup_activity_begin(const char *message) {
 /* Best-effort bounded USB log. Never report a logging error through logq. */
 static pthread_mutex_t file_log_mutex = PTHREAD_MUTEX_INITIALIZER;
 static void persist_log_line(const char *message) {
+  pthread_mutex_lock(&storage_view_lock);
   pthread_mutex_lock(&file_log_mutex);
   const char *dir = STORAGE_ROOT;
 #ifdef PS5SAVE_DYNAMIC_STORAGE
@@ -645,7 +650,19 @@ static void persist_log_line(const char *message) {
   const char *path = USB_ROOT "/ps5save-plus/events.log";
   const char *old = USB_ROOT "/ps5save-plus/events.log.1";
 #endif
-  if(!access(CONF_PATH, R_OK) && !mkdir_p(dir)) {
+  /* Suppress repeated identical problems in the persistent log for five
+   * minutes. Distinct failures and successful copies are never coalesced. */
+  static struct {uint64_t hash; time_t when;} recent[128];
+  uint64_t hash=14695981039346656037ULL;
+  for(const unsigned char *p=(const unsigned char *)message;*p;p++)
+    hash=(hash^*p)*1099511628211ULL;
+  time_t now=time(NULL);
+  size_t slot=hash%128;
+  int repeated=!strncmp(message,"ERROR: ",7)||!strncmp(message,"WARNING: ",9);
+  int suppressed=repeated && !atomic_load(&g_debug_logs) &&
+      recent[slot].hash==hash && now>=recent[slot].when &&
+      now-recent[slot].when<300;
+  if(!suppressed && !access(CONF_PATH, R_OK) && !mkdir_p(dir)) {
     struct stat st;
     if(!stat(path, &st) && st.st_size >= 256 * 1024) {
       unlink(old);
@@ -653,16 +670,18 @@ static void persist_log_line(const char *message) {
     }
     FILE *f = fopen(path, "a");
     if(f) {
-      time_t now = time(NULL);
       struct tm utc;
       char date[32] = "";
       if(gmtime_r(&now, &utc))
         strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%SZ", &utc);
-      fprintf(f, "%s %s\n", date, message);
-      fclose(f);
+      int written=fprintf(f, "%s %s\n", date, message)>=0;
+      if(!fclose(f) && written && repeated) {
+        recent[slot].hash=hash;recent[slot].when=now;
+      }
     }
   }
   pthread_mutex_unlock(&file_log_mutex);
+  pthread_mutex_unlock(&storage_view_lock);
 }
 #endif
 
@@ -671,12 +690,16 @@ static void persist_log_line(const char *message) {
  **/
 static void
 logq(const char *fmt, ...) {
-  char msg[2048];
+  char raw[2000], msg[2048];
   va_list ap;
 
   va_start(ap, fmt);
-  vsnprintf(msg, sizeof msg, fmt, ap);
+  vsnprintf(raw, sizeof raw, fmt, ap);
   va_end(ap);
+  const char *level = "INFO: ";
+  if(!strncmp(raw,"INFO: ",6) || !strncmp(raw,"WARNING: ",9) ||
+     !strncmp(raw,"ERROR: ",7) || !strncmp(raw,"DEBUG: ",7)) level="";
+  snprintf(msg,sizeof msg,"%s%s",level,raw);
 
   printf("%s\n", msg);
   fflush(stdout);
@@ -684,6 +707,14 @@ logq(const char *fmt, ...) {
 #ifndef BACKUP_HOST_TEST
   persist_log_line(msg);
 #endif
+}
+
+static void debug_logq(const char *fmt, ...) {
+  if(!atomic_load(&g_debug_logs)) return;
+  char msg[1900];
+  va_list ap;
+  va_start(ap,fmt);vsnprintf(msg,sizeof msg,fmt,ap);va_end(ap);
+  logq("DEBUG: %s",msg);
 }
 
 
@@ -769,8 +800,6 @@ mkdir_p(const char *path) {
 }
 
 #ifndef BACKUP_HOST_TEST
-#include "usb_storage.h"
-
 /* Activity-aware idle timer guard; explicit HDMI-CEC standby is not blocked. */
 /* Avoid only automatic idle standby while files are being copied. An
  * explicit rest request (including HDMI-CEC) may still suspend the console.
@@ -870,7 +899,7 @@ static int storage_default_config(void) {
   if(good && rename(temp, CONF_PATH)) good = 0;
   if(!good) {
     unlink(temp);
-    logq("Could not safely create %s: %s", CONF_PATH, strerror(errno));
+    logq("ERROR: Could not safely create %s: %s", CONF_PATH, strerror(errno));
     return -1;
   }
   logq("Created default configuration: %s", CONF_PATH);
@@ -891,7 +920,7 @@ static int storage_move_legacy(const char *legacy, const char *destination,
     /* A conflicting backup directory must never be erased or merged
      * automatically. Stop the migration and preserve both trees. */
     if(expect_dir) {
-      logq("Storage migration conflict; both directories exist: %s and %s",
+      logq("WARNING: Storage migration conflict; both directories exist: %s and %s",
            legacy, destination);
       return -1;
     }
@@ -901,7 +930,7 @@ static int storage_move_legacy(const char *legacy, const char *destination,
     return 0;
   }
   if(errno != ENOENT || rename(legacy, destination)) {
-    logq("Could not move legacy storage %s to %s: %s",
+    logq("ERROR: Could not move legacy storage %s to %s: %s",
          legacy, destination, strerror(errno));
     return -1;
   }
@@ -919,11 +948,11 @@ static int storage_move_legacy(const char *legacy, const char *destination,
 static int storage_prepare(void) {
   struct stat st;
   if(lstat(USB_ROOT, &st) || !S_ISDIR(st.st_mode)) {
-    logq("USB storage is unavailable: %s", USB_ROOT);
+    logq("WARNING: USB storage is unavailable: %s", USB_ROOT);
     return -1;
   }
   if(mkdir_p(STORAGE_ROOT)) {
-    logq("Could not create PS5Save+ directory: %s", STORAGE_ROOT);
+    logq("ERROR: Could not create PS5Save+ directory: %s", STORAGE_ROOT);
     return -1;
   }
   if(lstat(STORAGE_ROOT, &st) || !S_ISDIR(st.st_mode)) return -1;
@@ -939,6 +968,52 @@ static int storage_prepare(void) {
     return -1;
   return storage_default_config() < 0 ? -1 : 0;
 }
+
+#ifndef BACKUP_HOST_TEST
+/* Resolve the persistent active installation between operations, never
+ * during a backup/migration. Keep the service alive when the drive is absent. */
+static int storage_refresh_service(void) {
+  static int available=-1, reported_startup=0;
+  char old[PATH_MAX];
+  pthread_mutex_lock(&storage_change_lock);
+  snprintf(old,sizeof old,"%s",USB_ROOT);
+  int rc=storage_refresh_binding();
+  if(rc>=0 && (!storage_active_id[0] || rc>0)) {
+    if(storage_prepare() || storage_mark_active()) {
+      storage_bind(NULL);
+      rc=-1;
+    }
+  }
+  if(rc<0) {
+    if(available!=0) {
+      logq("WARNING: Backup USB unavailable or ambiguous. Backups paused.");
+      if(storage_pending_pin.fd>=0) {
+        storage_pin_close(&storage_pending_pin);
+        logq("WARNING: Pending USB transfer cancelled. Select the destination again.");
+      }
+    }
+    available=0;
+  } else {
+    if(available!=1) {
+      logq("Backup USB %s at %s. Backups %s.",
+           available==0?"reconnected":"detected",USB_ROOT,
+           available==0?"resumed":"enabled");
+    } else if(strcmp(old,USB_ROOT)) {
+      logq("Backup USB remapped: %s -> %s.",old,USB_ROOT);
+    }
+    if(!reported_startup) {
+      char conflict[512];
+      if(storage_startup_conflict_message(conflict,sizeof conflict))
+        logq("WARNING: %s",conflict);
+      reported_startup=1;
+    }
+    if(available!=1 || storage_pending_pin.fd>=0) rc=1;
+    available=1;
+  }
+  pthread_mutex_unlock(&storage_change_lock);
+  return rc;
+}
+#endif
 
 
 /**
@@ -1057,7 +1132,7 @@ backup_path_name(const char *path) {
 static void
 backup_scan_error(const char *problem, const char *subject, const char *src, int error) {
   if(g_progress_planning) return;
-  logq("Cannot scan %s: %s", src, strerror(error));
+  logq("ERROR: Cannot scan %s: %s", src, strerror(error));
   notify_problem(NOTICE_ERROR, problem, subject, "Backup cannot read: %s.",
                  backup_path_name(subject));
 }
@@ -1107,7 +1182,7 @@ backup_file(const char *src, const char *dst, const struct stat *st,
 
   /* per-file limit; not applied inside game saves, which are judged per game */
   if(g_file_cap && (uint64_t)st->st_size > g_file_cap) {
-    logq("Abnormal size of %s; skipping backup", label);
+    logq("WARNING: Abnormal size of %s; skipping backup", label);
     notify_problem(NOTICE_WARNING, "file-size", label, "File too large: %s.",
                    backup_path_name(label));
     stats->skipped++;
@@ -1136,7 +1211,7 @@ backup_file(const char *src, const char *dst, const struct stat *st,
 
   /* make sure the USB drive can hold the new file */
   if(usb_free() < (uint64_t)st->st_size + SPACE_MARGIN) {
-    logq("Failed to backup %s (not enough space on USB)", label);
+    logq("ERROR: Failed to backup %s (not enough space on USB)", label);
     notify_problem(NOTICE_ERROR, "usb-space", NULL, "Not enough USB space for backups.");
     stats->failed++;
     return;
@@ -1166,6 +1241,9 @@ backup_file(const char *src, const char *dst, const struct stat *st,
   }
 
   while((n = read(in, g_buf, COPY_BUF_SZ)) > 0) {
+#ifndef BACKUP_HOST_TEST
+    if(!storage_active_online()) {errno=ENODEV;operation="USB changed";goto done;}
+#endif
     char *p = g_buf;
     while(n > 0) {
       ssize_t w = write(out, p, n);
@@ -1245,7 +1323,7 @@ done:
       unlink(tmp);
     }
     if(!aborted) {
-      logq("Failed to back up %s (%s): %s", label, operation, strerror(error));
+      logq("ERROR: Failed to back up %s (%s): %s", label, operation, strerror(error));
       if(error == ENOSPC) {
         notify_problem(NOTICE_ERROR, "usb-space", NULL, "Not enough USB space for backups.");
       } else if(error == EROFS) {
@@ -1303,7 +1381,7 @@ backup_tree(const char *src, const char *dst, backup_stats_t *stats,
        snprintf(dpath, sizeof dpath, "%s/%s", dst, dp->d_name) >= (int)sizeof dpath) {
       empty = 0;
       if(!g_progress_planning) {
-        logq("Backup path too long: %s/%s", src, dp->d_name);
+        logq("WARNING: Backup path too long: %s/%s", src, dp->d_name);
         notify_problem(NOTICE_ERROR, "backup-path-length", label,
                        "Backup path too long under %s.", backup_path_name(label));
         stats->failed++;
@@ -1387,7 +1465,7 @@ parse_bool(const char *value, int *out) {
     *out = 0;
     return 1;
   }
-  logq("Invalid boolean setting: %s (expected false or true)", value);
+  logq("ERROR: Invalid boolean setting: %s (expected false or true)", value);
   return 0;
 }
 
@@ -1579,7 +1657,7 @@ stamp_current(const char *dst_dir, const struct stat *img, int count) {
    * Keep the v4 stamp policy; record ctime-only drift for diagnosis. */
   if(counting && drift_note(&stored, &current, NULL, NULL)) {
     if(sig_ctime_changed(&stored, &current))
-      logq("Save image ctime changed; size, mtime and inode unchanged: %s", dst_dir);
+      debug_logq("Save image ctime changed; size, mtime and inode unchanged: %s", dst_dir);
     stamp_write(dst_dir, img);
   }
   return 1;
@@ -1594,7 +1672,7 @@ stamp_write(const char *dst_dir, const struct stat *img) {
   snprintf(part, sizeof part, "%s.part", path);
   FILE *f = fopen(part, "wb");
   if(!f) {
-    logq("Cannot save image stamp %s: %s", path, strerror(errno));
+    logq("ERROR: Cannot save image stamp %s: %s", path, strerror(errno));
     return;
   }
   int ok = fwrite("PS5IMG2\n", 1, 8, f) == 8 &&
@@ -1602,7 +1680,7 @@ stamp_write(const char *dst_dir, const struct stat *img) {
   if(fflush(f) || fsync(fileno(f))) ok = 0;
   if(fclose(f)) ok = 0;
   if(!ok || rename(part, path)) {
-    logq("Cannot commit image stamp %s", path);
+    logq("ERROR: Cannot commit image stamp %s", path);
     unlink(part);
   }
 }
@@ -1658,7 +1736,7 @@ backup_save_image(const char *uid, const char *title, const char *tdir,
 
   /* the size of the whole game was already checked per title id */
   if(ist.st_size < 0x860) {
-    logq("Failed to backup %s (not a save image)", label);
+    logq("ERROR: Failed to backup %s (not a save image)", label);
     notify_problem(NOTICE_ERROR, "save-image-format", label, "Invalid save image (%s).", title);
     stats->failed++;
     return SV_FAILED;
@@ -1666,7 +1744,7 @@ backup_save_image(const char *uid, const char *title, const char *tdir,
 
   /* Use the image size as a conservative bound; do not rescan the USB tree. */
   if(usb_free() < (uint64_t)ist.st_size + SPACE_MARGIN) {
-    logq("Failed to backup %s (not enough space on USB)", label);
+    logq("ERROR: Failed to backup %s (not enough space on USB)", label);
     notify_problem(NOTICE_ERROR, "usb-space", NULL, "Not enough USB space for backups.");
     stats->failed++;
     return SV_FAILED;
@@ -1701,7 +1779,7 @@ backup_save_image(const char *uid, const char *title, const char *tdir,
   }
 
   if(!enough_space((uint64_t)ist.st_size + SPACE_MARGIN)) {
-    logq("Failed to backup %s (not enough free space)", label);
+    logq("ERROR: Failed to backup %s (not enough free space)", label);
     notify_problem(NOTICE_ERROR, "console-space", NULL, "Not enough console storage for save backups.");
     stats->failed++;
     return SV_FAILED;
@@ -1795,7 +1873,7 @@ cleanup:
   if(mounted) {
     if(unmount_save()) {
       g_mount_stuck = 1;
-      logq("Failed to unmount save image; PS4/PS5 saves backup disabled");
+      logq("ERROR: Failed to unmount save image; PS4/PS5 saves backup disabled");
       notify_problem(NOTICE_ERROR, "save-cleanup", NULL, "Save backup paused: cleanup failed.");
       g_watch_game = 0;
       progress_finish();
@@ -1820,7 +1898,7 @@ cleanup:
   return result;
 
 fail:
-  logq("Failed to back up save %s (%s)", label, operation ? operation : "copy saved files");
+  logq("ERROR: Failed to back up save %s (%s)", label, operation ? operation : "copy saved files");
   if(operation) {
     notify_problem(NOTICE_ERROR, operation, label, "Save backup failed (%s): %s.", title, save);
   }
@@ -1985,13 +2063,13 @@ scan_saves(const char *uid, int ps5, backup_stats_t *stats) {
     /* 1. per-game size limit: the whole game or nothing */
     if(overflow || total > g_max_game) {
       if(overflow) {
-        logq("Too many save images in %s (limit %d)", tlabel, MAX_IMAGES);
+        logq("WARNING: Too many save images in %s (limit %d)", tlabel, MAX_IMAGES);
         notify_problem(NOTICE_WARNING, "save-image-count", tlabel,
                        "Too many save images (%s).", td->d_name);
       } else {
         format_size(total, a, sizeof a);
         format_size(g_max_game, b, sizeof b);
-        logq("Abnormal size of %s; skipping backup (%s, limit %s)", tlabel, a, b);
+        logq("WARNING: Abnormal size of %s; skipping backup (%s, limit %s)", tlabel, a, b);
         notify_problem(NOTICE_WARNING, "title-size", tlabel,
                        "Game saves exceed the size limit (%s).", td->d_name);
       }
@@ -2008,14 +2086,14 @@ scan_saves(const char *uid, int ps5, backup_stats_t *stats) {
     char why[160];
     if(title_blocked(td->d_name, why, sizeof why, 1)) {
       pending_defer(uid, td->d_name, ps5);
-      logq("Deferred %s: %s", td->d_name, why);
+      debug_logq("Deferred %s: %s", td->d_name, why);
       continue;
     }
 
     /* 2. the largest image is copied to internal storage first */
     if(!enough_space(max_need + SPACE_MARGIN)) {
       format_size(max_need + SPACE_MARGIN, a, sizeof a);
-      logq("Not enough internal storage for %s (need %s)", tlabel, a);
+      logq("ERROR: Not enough internal storage for %s (need %s)", tlabel, a);
       notify_problem(NOTICE_WARNING, "console-space", NULL, "Not enough console storage for save backups.");
       stats->skipped++;
       continue;
@@ -2028,7 +2106,7 @@ scan_saves(const char *uid, int ps5, backup_stats_t *stats) {
     if(available < required) {
       format_size(required, a, sizeof a);
       format_size(available, b, sizeof b);
-      logq("Not enough space on USB for %s (need ~%s, free %s)", tlabel, a, b);
+      logq("ERROR: Not enough space on USB for %s (need ~%s, free %s)", tlabel, a, b);
       notify_problem(NOTICE_WARNING, "usb-space", NULL, "Not enough USB space for backups.");
       stats->skipped++;
       continue;
@@ -2074,7 +2152,7 @@ backup_console_dir(const char *src, backup_stats_t *stats) {
   if(!S_ISDIR(st.st_mode) || is_backup_root(&st)) return;
   if(snprintf(dst, sizeof dst, "%s%s", BACKUP_ROOT, src) >= (int)sizeof dst) {
     if(!g_progress_planning) {
-      logq("Backup path too long: %s", src);
+      logq("WARNING: Backup path too long: %s", src);
       notify_problem(NOTICE_ERROR, "backup-path-length", src,
                      "Backup path too long: %s.", backup_path_name(src));
     }
@@ -2191,7 +2269,7 @@ config_number(const char *value, long min, long max, long *out) {
   errno = 0;
   long v = strtol(value, &end, 10);
   if(errno || end == value || *end) {
-    logq("Invalid numeric setting: %s", value);
+    logq("ERROR: Invalid numeric setting: %s", value);
     return 0;
   }
   if(v < min || v > max) {
@@ -2223,7 +2301,7 @@ notification_config_entry(const char *line, notification_settings_t *settings) {
     if(!strcmp(value, "all")) settings->mode = NOTICES_ALL;
     else if(!strcmp(value, "errors")) settings->mode = NOTICES_ERRORS;
     else if(!strcmp(value, "off")) settings->mode = NOTICES_OFF;
-    else logq("Invalid backup_notifications: %s (expected all, errors or off)", value);
+    else logq("ERROR: Invalid backup_notifications: %s (expected all, errors or off)", value);
   } else if((value = config_value(line, "backup_notifications_in_game", NULL))) {
     parse_bool(value, &settings->in_game);
   }
@@ -2233,9 +2311,16 @@ static int
 notification_config_read(FILE *f) {
   notification_settings_t settings = notification_defaults;
   char line[PATH_MAX + 16];
-  while(fgets(line, sizeof line, f)) notification_config_entry(config_trim(line), &settings);
+  int debug=0;
+  while(fgets(line, sizeof line, f)) {
+    char *entry=config_trim(line);
+    const char *value=config_value(entry,"backup_debug_logs",NULL);
+    if(value) parse_bool(value,&debug);
+    else notification_config_entry(entry,&settings);
+  }
   if(ferror(f)) return 0;
   notification_settings = settings;
+  atomic_store(&g_debug_logs,debug);
   return 1;
 }
 
@@ -2262,17 +2347,10 @@ backup_entry(char *line, backup_stats_t *stats) {
   }
   const char *value;
 
-#ifndef BACKUP_HOST_TEST
-  if((value = config_value(line, "backup_usb_device", NULL))) {
-    if(!strcmp(value, "auto")) storage_requested_usb[0] = 0;
-    else if(storage_usb_number(value) >= 0)
-      snprintf(storage_requested_usb, sizeof storage_requested_usb, "%s", value);
-    else if(!g_progress_planning)
-      notify_problem(NOTICE_WARNING, "usb-invalid", NULL,
-                     "USB selection invalid. Choose /mnt/usb0 through /mnt/usb7.");
-    return;
-  }
-#endif
+  /* A USB path in a saved configuration is legacy metadata, not a
+   * migration command. Only a fresh dashboard selection can queue a move. */
+  if(config_value(line,"backup_usb_device",NULL) ||
+     config_value(line,"backup_debug_logs",NULL)) return;
   /* Keep legacy key aliases for existing backup.conf files. All MB values
    * now mean decimal megabytes, including the legacy max_game_mb key. */
   if((value = config_value(line, "backup_interval_seconds", "interval"))) {
@@ -2336,7 +2414,8 @@ backup_entry(char *line, backup_stats_t *stats) {
   }
 
   /* never back up the backup itself */
-  if(!strncmp(line, USB_ROOT, strlen(USB_ROOT))) {
+  if(!strncmp(line, USB_ROOT, strlen(USB_ROOT)) ||
+     !strncmp(line, "/mnt/usb", 8)) {
     return;
   }
 
@@ -2355,7 +2434,7 @@ backup_entry(char *line, backup_stats_t *stats) {
         notify_problem(NOTICE_WARNING, "config-path-missing", line, "Backup source missing: %s", name);
       else
         notify_problem(NOTICE_ERROR, "config-path-read", line, "Cannot read backup source: %s", name);
-      logq("Cannot stat %s: %s", line, strerror(error));
+      logq("ERROR: Cannot stat %s: %s", line, strerror(error));
     }
     stats->failed++;
     return;
@@ -2395,7 +2474,7 @@ backup_entry(char *line, backup_stats_t *stats) {
       while(end > line && end[-1] == '/') end--;
       const char *name = end;
       while(name > line && name[-1] != '/') name--;
-      logq("No files to back up in %.*s.", (int)(end - name), name);
+      logq("WARNING: No files to back up in %.*s.", (int)(end - name), name);
     }
   } else if(S_ISREG(st.st_mode)) {
     backup_file(line, dst, &st, stats);
@@ -2548,6 +2627,9 @@ copy_file_keep_time(const char *src, const char *dst, const struct stat *st) {
   }
 
   while((n = read(in, g_buf, COPY_BUF_SZ)) > 0) {
+#ifndef BACKUP_HOST_TEST
+    if(!storage_operation_online()) {errno=ENODEV;goto done;}
+#endif
     char *p = g_buf;
     while(n > 0) {
       ssize_t w = write(out, p, n);
@@ -2773,7 +2855,7 @@ daily_check(void) {
   }
 
   if(stat(BACKUP_ROOT, &st) || !S_ISDIR(st.st_mode)) {
-    logq("Daily backup %s skipped: no live backup to copy yet", ci.date);
+    debug_logq("Daily backup %s skipped: no live backup to copy yet", ci.date);
     return 0;
   }
 
@@ -2781,7 +2863,7 @@ daily_check(void) {
   if(usb_free() < need) {
     format_size(need, a, sizeof a);
     format_size(usb_free(), b, sizeof b);
-    logq("Not enough space on USB for daily backup %s (need ~%s, free %s)", ci.date, a, b);
+    logq("ERROR: Not enough space on USB for daily backup %s (need ~%s, free %s)", ci.date, a, b);
     notify_problem(NOTICE_WARNING, "usb-space", NULL, "Not enough USB space for backups.");
     return -1;
   }
@@ -2796,7 +2878,7 @@ daily_check(void) {
   if(copy_tree(BACKUP_ROOT, part, &bytes) || (sync(), rename(part, final))) {
     progress_finish();
     remove_tree(part);
-    logq("Failed to create daily backup %s", ci.date);
+    logq("ERROR: Failed to create daily backup %s", ci.date);
     notify_problem(NOTICE_ERROR, "daily-copy", NULL, "Daily snapshot could not be saved.");
     return -1;
   }
@@ -2848,10 +2930,7 @@ run_cycle(int pending_only) {
 #ifndef BACKUP_HOST_TEST
   /* Prevent a detached USB mountpoint from ever becoming an internal-disk
    * backup destination if a stale config happens to exist beneath it. */
-  if(!storage_usb_online(USB_ROOT, NULL, NULL)) {
-    logq("Backup USB is no longer mounted: %s", USB_ROOT);
-    return -1;
-  }
+  if(!storage_active_online()) return -3;
 #endif
 
 #ifndef BACKUP_HOST_TEST
@@ -2859,7 +2938,7 @@ run_cycle(int pending_only) {
   dashboard_set_running(1);
 #endif
   if(!(f = fopen(CONF_PATH, "r"))) {
-    logq("Cannot open %s: %s", CONF_PATH, strerror(errno));
+    logq("ERROR: Cannot open %s: %s", CONF_PATH, strerror(errno));
 #ifndef BACKUP_HOST_TEST
     dashboard_set_running(0);
 #endif
@@ -2869,7 +2948,7 @@ run_cycle(int pending_only) {
   /* Apply the policy before sending the scan status, including when it is
    * declared after file paths in backup.conf. This pass reads only settings. */
   if(!notification_config_read(f) || fseek(f, 0, SEEK_SET)) {
-    logq("Cannot read or rewind %s: %s", CONF_PATH, strerror(errno));
+    logq("ERROR: Cannot read or rewind %s: %s", CONF_PATH, strerror(errno));
     fclose(f);
 #ifndef BACKUP_HOST_TEST
     dashboard_set_running(0);
@@ -2884,9 +2963,6 @@ run_cycle(int pending_only) {
   g_last_cycle_unchanged = 0;
   memset(&stats, 0, sizeof stats);
   start = now_seconds();
-#ifndef BACKUP_HOST_TEST
-  storage_requested_usb[0] = 0;
-#endif
 
   /* Settings are re-read from defaults on every cycle. */
   g_interval = DEF_INTERVAL;
@@ -2916,7 +2992,7 @@ run_cycle(int pending_only) {
   }
   g_progress_planning = 0;
   if(fseek(f, 0, SEEK_SET)) {
-    logq("Cannot rewind %s: %s", CONF_PATH, strerror(errno));
+    logq("ERROR: Cannot rewind %s: %s", CONF_PATH, strerror(errno));
     fclose(f);
 #ifndef BACKUP_HOST_TEST
     dashboard_set_running(0);
@@ -2946,38 +3022,47 @@ run_cycle(int pending_only) {
   /* Regular files have already been processed. A deferred save-image pass
    * must not prevent a snapshot of the available live backup. */
   int live_work_started = g_backup_busy;
-  index_save();
-  int snapshot_result = g_pending_only ? 0 : daily_check();
+  int storage_lost=0;
+#ifndef BACKUP_HOST_TEST
+  storage_lost=!storage_active_online();
+#endif
+  if(!storage_lost) index_save();
+  int snapshot_result = (g_pending_only || storage_lost) ? 0 : daily_check();
+#ifndef BACKUP_HOST_TEST
+  storage_lost |= !storage_active_online();
+  if(storage_lost) stats.failed++;
+#endif
   progress_stop();
 #ifndef BACKUP_HOST_TEST
   atomic_store(&backup_copy_active, 0);
 #endif
-  if(!pending_only && !g_cycle_deferred && !g_mount_stuck && !config_read_failed)
+  if(!storage_lost && !pending_only && !g_cycle_deferred && !g_mount_stuck && !config_read_failed)
     notification_issues_end();
 #ifndef BACKUP_HOST_TEST
   dashboard_cycle_done(&stats, g_cycle_deferred, snapshot_result,
                        notification_cycle_failed || config_read_failed);
 #endif
 
+  if(storage_lost) {g_last_cycle_unchanged=0;return -3;}
   g_last_cycle_unchanged = !stats.failed && !notification_cycle_failed &&
       !g_cycle_deferred && !stats.skipped && !config_read_failed &&
       snapshot_result == 0 && !live_work_started;
   if(stats.failed || notification_cycle_failed) {
-    logq("Backup incomplete (%u failed, %u copied)", stats.failed, stats.copied);
+    logq("ERROR: Backup incomplete (%u failed, %u copied)", stats.failed, stats.copied);
   } else if(g_cycle_deferred) {
-    logq("Backup pass finished; protected titles queued (%u files unchanged)", stats.unchanged);
+    debug_logq("Backup pass finished; protected titles queued (%u files unchanged)", stats.unchanged);
     /* A deferred save is expected while its title is protected. */
   } else if(stats.skipped || snapshot_result < 0) {
-    logq("Backup pass finished with skips (%u files skipped)", stats.skipped);
+    logq("WARNING: Backup pass finished with skips (%u files skipped)", stats.skipped);
     /* Specific warnings are already emitted by the affected operation. */
   } else if(live_work_started) {
     format_size(stats.bytes, size, sizeof size);
-    logq("Copied %s in %.1f seconds.", size, now_seconds() - start);
+    logq("Backup completed: %u files updated (%s, %.1f seconds).", stats.copied, size, now_seconds() - start);
     notify_backup_status(1, "Backup complete (%s).", size);
   } else if(snapshot_result > 0) {
     notify_backup_status(1, "Daily snapshot complete.");
   } else {
-    logq("Backup up to date (%u files unchanged)", stats.unchanged);
+    debug_logq("Backup up to date (%u files unchanged)", stats.unchanged);
     /* Routine unchanged passes remain silent; startup confirms the scan. */
   }
 
@@ -3091,6 +3176,8 @@ static int wait_until(double due, int *lock) {
       backup_resume_requested = 0;
       if(restore_instance_lock(lock)) return 3;
     }
+    int storage_state=storage_refresh_service();
+    if(storage_state>0) return 0;
     /* Detect invalidated lock sockets even without a resume signal. */
     struct pollfd check = {.fd = *lock, .events = POLLIN, .revents = 0};
     int state = poll(&check, 1, 0);
@@ -3108,7 +3195,14 @@ static int wait_until(double due, int *lock) {
     double remaining = due - now_seconds();
     if(remaining <= 0) return 0;
     int slice = pending_titles ? CLOSE_POLL_SEC : SLICE_SEC;
+#ifndef BACKUP_HOST_TEST
+    if(slice>3) slice=3;
+#endif
+#ifndef BACKUP_HOST_TEST
+    if(storage_state>=0 && pending_ready()) return 2;
+#else
     if(pending_ready()) return 2;
+#endif
     int ms = remaining > slice ? slice * 1000 : (int)(remaining * 1000) + 1;
     struct pollfd pfd = {.fd = *lock, .events = POLLIN, .revents = 0};
     int ready = poll(&pfd, *lock >= 0 ? 1 : 0, ms);
@@ -3156,7 +3250,7 @@ main(void) {
   /* PLDMGR reads the kernel thread/process label. Match its own
    * SYS_thr_set_name mechanism rather than relying on the ELF filename. */
   if(syscall(SYS_thr_set_name, -1, "ps5saveplus.elf") < 0)
-    logq("Could not set process label: errno %d", errno);
+    logq("ERROR: Could not set process label: errno %d", errno);
 #endif
   lock = acquire_lock();
   if(lock < 0) {
@@ -3172,53 +3266,29 @@ main(void) {
   }
 
 #ifndef BACKUP_HOST_TEST
-  if(storage_choose_initial_usb()) {
-    notify_problem(NOTICE_ERROR, "usb-detection", NULL,
-                   "No writable USB drive available for backups.");
-    return EXIT_FAILURE;
-  }
-#endif
+  /* The dashboard remains available even if the remembered USB is absent. */
+  (void)storage_refresh_service();
+  if(ps5save_launcher_install() != 0)
+    logq("WARNING: Home-screen launcher installation failed; backup service continues.");
+  dashboard_start();
+  backup_power_guard_start();
+#else
   if(storage_prepare()) {
     notify_problem(NOTICE_ERROR, "storage-layout", NULL,
                    "Backup storage layout unavailable. Check USB folders; no backup was started.");
     return EXIT_FAILURE;
   }
-#ifndef BACKUP_HOST_TEST
-  /* Only once per ELF launch, after logs are available on the selected USB.
-   * Use cumulative Debug rather than a native backup toast: this is a
-   * storage-selection diagnostic, not a backup result. */
-  char usb_conflict_message[512];
-  if(storage_startup_conflict_message(usb_conflict_message,
-                                      sizeof usb_conflict_message)) {
-    logq("%s", usb_conflict_message);
-    storage_debug(usb_conflict_message);
-  }
-  if(storage_mark_active()) logq("Could not write USB selection marker.");
 #endif
-
-#ifndef BACKUP_HOST_TEST
-  /* Title registration requires no running web server. Skip silently on later
-   * launches; a first-time failure must not prevent backup operations. */
-  if(ps5save_launcher_install() != 0)
-    logq("Home-screen launcher installation failed; backup service continues.");
-  dashboard_start();
-  backup_power_guard_start();
-#endif
-  /* Initial backup immediately; subsequent regular deadlines use monotonic time. */
   started = now_seconds();
   int result = run_cycle(0);
-  if(result < 0) {
+  if(result < 0 && result != -3) {
     report_config_error(result);
+#ifdef BACKUP_HOST_TEST
     return EXIT_FAILURE;
+#endif
   }
 #ifndef BACKUP_HOST_TEST
-  if(storage_requested_usb[0] && strcmp(storage_requested_usb, USB_ROOT)) {
-    if(usb_migrate_to(storage_requested_usb)) {
-      logq("USB transfer failed: %s", storage_move_error);
-      notify_problem(NOTICE_ERROR, "usb-move", NULL,
-                     "USB transfer failed. See dashboard logs.");
-    }
-  }
+  if(result >= 0) usb_migrate_pending();
 #endif
   /* An initial successful pass is the only time we confirm startup. */
   if(g_last_cycle_unchanged)
@@ -3234,7 +3304,7 @@ main(void) {
          g_daily, ci.date, tz);
   }
 
-  due = next_due(started);
+  due = result<0 ? now_seconds()+3 : next_due(started);
 
   for(;;) {
 #ifdef BACKUP_HOST_TEST
@@ -3253,13 +3323,22 @@ main(void) {
     }
 
     started = now_seconds();
+#ifndef BACKUP_HOST_TEST
+    int refreshed=storage_refresh_service();
+    result=refreshed<0 ? -3 : run_cycle(wake==2 && refreshed==0);
+#else
     result = run_cycle(wake == 2);
+#endif
+    if(result == -3) {
+      due=now_seconds()+3;
+      continue;
+    }
     if(result < 0) {
       /* USB drive may still be mounting after rest mode: retry shortly and
        * only complain if it stays missing */
-      if(missing < MISSING_TRIES) missing++;
-      if(missing == MISSING_TRIES) {
-        report_config_error(result);
+      if(missing < MISSING_TRIES) {
+        missing++;
+        if(missing == MISSING_TRIES) report_config_error(result);
       }
       pending_retry_after = now_seconds() + SLICE_SEC * 3;
       due = pending_retry_after;
@@ -3270,13 +3349,7 @@ main(void) {
 #endif
 
 #ifndef BACKUP_HOST_TEST
-    if(storage_requested_usb[0] && strcmp(storage_requested_usb, USB_ROOT)) {
-      if(usb_migrate_to(storage_requested_usb)) {
-        logq("USB transfer failed: %s", storage_move_error);
-        notify_problem(NOTICE_ERROR, "usb-move", NULL,
-                       "USB transfer failed. See dashboard logs.");
-      }
-    }
+    usb_migrate_pending();
 #endif
     if(missing >= MISSING_TRIES) {
       logq("backup.conf is back");

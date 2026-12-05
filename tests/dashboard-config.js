@@ -27,6 +27,7 @@ vm.runInContext(
 
 const values = context.parseConfigurationValues(configuration);
 assert.equal(values.backup_usb_device, "auto");
+assert.equal(values.backup_debug_logs, "false");
 assert.equal(values.backup_interval_seconds, "30");
 assert.equal(values.backup_notifications, "all");
 assert.equal(values.backup_notifications_in_game, "false");

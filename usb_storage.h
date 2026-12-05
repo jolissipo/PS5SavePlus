@@ -8,7 +8,6 @@
 #endif
 #define STORAGE_ACTIVE_MARKER ".ps5save-active"
 
-static char storage_requested_usb[32] = "";
 static atomic_int storage_migrating;
 static atomic_uint storage_migration_percent;
 static pthread_mutex_t storage_change_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -62,57 +61,294 @@ static int storage_usb_online(const char *root, uint64_t *free_bytes,
   return 1;
 }
 
-/* A moved or existing library outranks free-space selection. An active marker
- * identifies our selected volume even when the console remaps USB numbers.
- * A config that names its own current mount path wins over stale copies.
- */
-static int storage_priority(const char *root) {
-  char path[PATH_MAX], wanted[48];
-  snprintf(path, sizeof path, "%s/ps5save-plus/backup.conf", root);
-  FILE *f = fopen(path, "r");
-  if(f) {
-    int matches = 0;
-    char line[256];
-    while(fgets(line, sizeof line, f)) {
-      if(sscanf(line, "backup_usb_device=%47s", wanted) == 1 &&
-         !strcmp(wanted, root)) matches = 1;
-    }
-    fclose(f);
-    if(matches) return 5;
-  }
-  snprintf(path, sizeof path, "%s/ps5save-plus/%s", root, STORAGE_ACTIVE_MARKER);
+
+/* The marker is a random installation ID, not a mount name. The console
+ * remembers the active ID even if its volume is absent at the next boot. */
+#ifndef STORAGE_STATE_DIR
+#define STORAGE_STATE_DIR "/user/data/ps5save"
+#endif
+#define STORAGE_STATE_FILE "active-usb"
+#define STORAGE_ID_LEN 32
+
+typedef struct {
+  int fd;
+  char path[PATH_MAX];
+  dev_t dev;
+  ino_t ino;
+} storage_pin_t;
+
+static storage_pin_t storage_active_pin = {.fd = -1};
+static storage_pin_t storage_target_pin = {.fd = -1};
+static storage_pin_t storage_pending_pin = {.fd = -1};
+static storage_pin_t storage_offers[STORAGE_USB_SLOTS] = {
+  {.fd=-1},{.fd=-1},{.fd=-1},{.fd=-1},
+  {.fd=-1},{.fd=-1},{.fd=-1},{.fd=-1}
+};
+static char storage_offer_ids[STORAGE_USB_SLOTS][STORAGE_ID_LEN+1];
+static time_t storage_offer_expiry[STORAGE_USB_SLOTS];
+static pthread_mutex_t storage_pin_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Serialize path changes with dashboard GETs and persistent log writes.
+ * A pinned mount descriptor is also required for every USB file operation. */
+static pthread_mutex_t storage_view_lock = PTHREAD_MUTEX_INITIALIZER;
+static char storage_active_id[STORAGE_ID_LEN+1];
+static int storage_selection_loaded;
+static int storage_selection_invalid;
+
+static void storage_pin_close(storage_pin_t *p) {
+  if(p->fd >= 0) close(p->fd);
+  p->fd = -1;
+}
+
+static int storage_pin_matches(const storage_pin_t *p) {
+  struct stat st, held;
+  if(p->fd < 0 || !storage_usb_online(p->path, NULL, NULL) ||
+     stat(p->path, &st) || fstat(p->fd, &held)) return 0;
+  return S_ISDIR(held.st_mode) && st.st_dev == p->dev &&
+         st.st_ino == p->ino && held.st_dev == p->dev &&
+         held.st_ino == p->ino;
+}
+
+static int storage_pin_open(const char *path, storage_pin_t *p) {
   struct stat st;
-  if(!lstat(path, &st) && S_ISREG(st.st_mode)) return 4;
-  snprintf(path, sizeof path, "%s/ps5save-plus/backup.conf", root);
-  if(!stat(path, &st) && S_ISREG(st.st_mode)) return 3;
-  snprintf(path, sizeof path, "%s/backup.conf", root);
-  if(!stat(path, &st) && S_ISREG(st.st_mode)) return 2;
-  snprintf(path, sizeof path, "%s/ps5save-plus/backup", root);
-  if(!stat(path, &st) && S_ISDIR(st.st_mode)) return 1;
+  struct statfs fs;
+  memset(p, 0, sizeof *p);
+  p->fd = -1;
+  if(!storage_usb_online(path, NULL, NULL)) return -1;
+  p->fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if(p->fd < 0) return -1;
+  if(fstat(p->fd, &st) || !S_ISDIR(st.st_mode) || fstatfs(p->fd, &fs)) {
+    storage_pin_close(p); return -1;
+  }
+#ifndef PS5SAVE_USB_TEST
+  if(strcmp(fs.f_mntonname, path) || (fs.f_flags & MNT_RDONLY)) {
+    storage_pin_close(p); return -1;
+  }
+#endif
+  snprintf(p->path, sizeof p->path, "%s", path);
+  p->dev = st.st_dev; p->ino = st.st_ino;
+  if(!storage_pin_matches(p)) { storage_pin_close(p); return -1; }
   return 0;
 }
 
-static int storage_choose_initial_usb(void) {
-  int selected = -1, highest = -1;
-  storage_existing_usb_mask = 0;
-  uint64_t best_free = 0;
-  for(int i = 0; i < STORAGE_USB_SLOTS; i++) {
-    char mount[PATH_MAX];
-    snprintf(mount, sizeof mount, "%s%d", STORAGE_USB_PREFIX, i);
-    uint64_t available = 0;
-    if(!storage_usb_online(mount, &available, NULL)) continue;
-    int rank = storage_priority(mount);
-    if(rank > 0) storage_existing_usb_mask |= 1u << i;
-    if(selected < 0 || rank > highest ||
-       (rank == highest && available > best_free)) {
-      selected = i; highest = rank; best_free = available;
+static int storage_random_id(char out[STORAGE_ID_LEN+1]) {
+  unsigned char bytes[16];
+  int fd = open("/dev/urandom", O_RDONLY);
+  if(fd < 0) return -1;
+  size_t used = 0;
+  while(used < sizeof bytes) {
+    ssize_t n = read(fd, bytes + used, sizeof bytes - used);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) {close(fd); return -1;}
+    used += (size_t)n;
+  }
+  close(fd);
+  static const char hex[] = "0123456789abcdef";
+  for(size_t i=0;i<sizeof bytes;i++) {
+    out[2*i] = hex[bytes[i] >> 4]; out[2*i+1] = hex[bytes[i] & 15];
+  }
+  out[STORAGE_ID_LEN] = 0;
+  return 0;
+}
+
+static int storage_valid_id(const char *s) {
+  return strlen(s) == STORAGE_ID_LEN &&
+         strspn(s, "0123456789abcdef") == STORAGE_ID_LEN;
+}
+
+/* Return 1 for a valid ID, 0 for missing/legacy marker, -1 for invalid
+ * or unreadable data. A corrupt console selection never triggers fallback. */
+static int storage_read_id(int dir, const char *name, char *out, int legacy) {
+  char data[PATH_MAX+2];
+  int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW);
+  if(fd < 0) return errno == ENOENT ? 0 : -1;
+  struct stat st;
+  if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size < 1 ||
+     st.st_size >= (off_t)sizeof data) {close(fd);return -1;}
+  size_t used = 0;
+  while(used < (size_t)st.st_size) {
+    ssize_t n = read(fd, data+used, (size_t)st.st_size-used);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) {close(fd);return -1;}
+    used += (size_t)n;
+  }
+  close(fd);
+  if(data[used-1] != '\n' || memchr(data,0,used)) return -1;
+  data[used-1] = 0;
+  if(storage_valid_id(data)) {memcpy(out,data,STORAGE_ID_LEN+1);return 1;}
+  if(legacy && storage_usb_number(data) >= 0) return 0;
+  return -1;
+}
+
+static int storage_read_marker(const storage_pin_t *p, char *id) {
+  int dir = openat(p->fd,"ps5save-plus",O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if(dir < 0) return errno == ENOENT ? 0 : -1;
+  int rc = storage_read_id(dir,STORAGE_ACTIVE_MARKER,id,1);
+  close(dir); return rc;
+}
+
+static int storage_write_id(int dir, const char *name, const char *id) {
+  char tmp[80], data[STORAGE_ID_LEN+2];
+  if(snprintf(tmp,sizeof tmp,"%s.part",name) >= (int)sizeof tmp) return -1;
+  int n = snprintf(data,sizeof data,"%s\n",id);
+  if(n != STORAGE_ID_LEN+1) return -1;
+  if(unlinkat(dir,tmp,0) && errno != ENOENT) return -1;
+  int fd = openat(dir,tmp,O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW,0600);
+  if(fd < 0) return -1;
+  int ok = write(fd,data,(size_t)n) == n && !fsync(fd);
+  if(close(fd)) ok=0;
+  if(ok && !renameat(dir,tmp,dir,name)) return 0;
+  unlinkat(dir,tmp,0); return -1;
+}
+
+static int storage_load_selection(void) {
+  if(storage_selection_loaded) return storage_selection_invalid ? -1 : 0;
+  int dir = open(STORAGE_STATE_DIR,O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  int rc = dir < 0 ? (errno == ENOENT ? 0 : -1) :
+             storage_read_id(dir,STORAGE_STATE_FILE,storage_active_id,0);
+  if(dir >= 0) close(dir);
+  storage_selection_loaded = 1;
+  storage_selection_invalid = rc < 0;
+  return rc < 0 ? -1 : 0;
+}
+
+static int storage_save_selection(const char *id) {
+  if(mkdir(STORAGE_STATE_DIR,0700) && errno != EEXIST) return -1;
+  int dir = open(STORAGE_STATE_DIR,O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if(dir < 0) return -1;
+  int rc = storage_write_id(dir,STORAGE_STATE_FILE,id);
+  if(!rc && fsync(dir)) rc = -2; /* renamed, durability uncertain */
+  close(dir);
+  return rc;
+}
+
+/* No path is changed during a backup. Old descriptors are released at
+ * the handover, after all dashboard readers of the old path have left. */
+static void storage_bind(storage_pin_t *next) {
+  pthread_mutex_lock(&storage_view_lock);
+  pthread_mutex_lock(&storage_pin_lock);
+  storage_pin_close(&storage_active_pin);
+  if(next && next->fd >= 0) {
+    storage_active_pin = *next;
+    next->fd = -1;
+    storage_set_paths(storage_active_pin.path);
+  }
+  pthread_mutex_unlock(&storage_pin_lock);
+  pthread_mutex_unlock(&storage_view_lock);
+}
+
+static inline int storage_active_online(void) {
+  pthread_mutex_lock(&storage_pin_lock);
+  int ok = storage_pin_matches(&storage_active_pin);
+  pthread_mutex_unlock(&storage_pin_lock);
+  return ok;
+}
+
+static inline int storage_operation_online(void) {
+  pthread_mutex_lock(&storage_pin_lock);
+  int ok=storage_pin_matches(&storage_active_pin) &&
+      (storage_target_pin.fd<0 || storage_pin_matches(&storage_target_pin));
+  pthread_mutex_unlock(&storage_pin_lock);
+  return ok;
+}
+
+/* Commit a verified target without dropping the source descriptor until
+ * cleanup completes. All subsequent USB I/O remains descriptor-relative. */
+static inline void storage_adopt_target(const char *id) {
+  pthread_mutex_lock(&storage_view_lock);
+  pthread_mutex_lock(&storage_pin_lock);
+  storage_pin_t old=storage_active_pin;
+  storage_active_pin=storage_target_pin;
+  storage_target_pin=old;
+  storage_set_paths(storage_active_pin.path);
+  memcpy(storage_active_id,id,sizeof storage_active_id);
+  pthread_mutex_unlock(&storage_pin_lock);
+  pthread_mutex_unlock(&storage_view_lock);
+}
+
+static inline void storage_expire_offers(void) {
+  pthread_mutex_lock(&storage_pin_lock);
+  time_t now=time(NULL);
+  for(int i=0;i<STORAGE_USB_SLOTS;i++) {
+    if(storage_offers[i].fd>=0 &&
+       (now>=storage_offer_expiry[i] || !storage_pin_matches(&storage_offers[i]))) {
+      storage_pin_close(&storage_offers[i]);storage_offer_ids[i][0]=0;
     }
   }
-  if(selected < 0) return -1;
-  char root[PATH_MAX];
-  snprintf(root, sizeof root, "%s%d", STORAGE_USB_PREFIX, selected);
-  storage_set_paths(root);
+  pthread_mutex_unlock(&storage_pin_lock);
+}
+
+/* Legacy path preferences are no longer authoritative after a reboot.
+ * Prefer an existing active marker, then an existing installation. */
+static int storage_priority(const storage_pin_t *p) {
+  struct stat st;
+  char id[STORAGE_ID_LEN+1];
+  int marker = storage_read_marker(p,id);
+  if(marker < 0) return -1;
+  if(marker == 1) return 5;
+  if(!fstatat(p->fd,"ps5save-plus/" STORAGE_ACTIVE_MARKER,&st,AT_SYMLINK_NOFOLLOW)
+     && S_ISREG(st.st_mode)) return 4;
+  if(!fstatat(p->fd,"ps5save-plus/backup.conf",&st,AT_SYMLINK_NOFOLLOW)
+     && S_ISREG(st.st_mode)) return 3;
+  if(!fstatat(p->fd,"backup.conf",&st,AT_SYMLINK_NOFOLLOW)
+     && S_ISREG(st.st_mode)) return 2;
+  if(!fstatat(p->fd,"ps5save-plus/backup",&st,AT_SYMLINK_NOFOLLOW)
+     && S_ISDIR(st.st_mode)) return 1;
   return 0;
+}
+
+/* Scan all mount points. Once selected, only the matching installation
+ * is eligible. Duplicate IDs or ambiguous legacy installations fail closed.
+ * Return 1 on a new binding, 0 if unchanged, -1 while unavailable. */
+static int storage_refresh_binding(void) {
+  storage_expire_offers();
+  if(storage_load_selection()) {storage_bind(NULL);return -1;}
+  storage_pin_t best = {.fd=-1};
+  int highest=-1, ambiguous=0, invalid=0;
+  uint64_t best_free=0;
+  storage_existing_usb_mask=0;
+  for(int i=0;i<STORAGE_USB_SLOTS;i++) {
+    char path[PATH_MAX], id[STORAGE_ID_LEN+1];
+    storage_pin_t p;
+    snprintf(path,sizeof path,"%s%d",STORAGE_USB_PREFIX,i);
+    if(storage_pin_open(path,&p)) continue;
+    int rank=storage_priority(&p);
+    if(rank > 0) storage_existing_usb_mask |= 1u << i;
+    if(storage_active_id[0]) {
+      if(storage_read_marker(&p,id) != 1 || strcmp(id,storage_active_id)) {
+        storage_pin_close(&p);continue;
+      }
+      rank=6;
+    }
+    if(rank < 0) {invalid=1;storage_pin_close(&p);continue;}
+    uint64_t available=0;
+    (void)storage_usb_online(path,&available,NULL);
+    if(best.fd < 0 || rank > highest ||
+       (rank == 0 && highest == 0 && available > best_free)) {
+      storage_pin_close(&best);best=p;highest=rank;best_free=available;
+      ambiguous=0;
+    } else {
+      if(rank == highest && rank > 0) ambiguous=1;
+      storage_pin_close(&p);
+    }
+  }
+  if(best.fd < 0 || ambiguous || (!storage_active_id[0] && invalid && highest<4) ||
+     !storage_pin_matches(&best)) {
+    storage_pin_close(&best);storage_bind(NULL);return -1;
+  }
+  pthread_mutex_lock(&storage_pin_lock);
+  int unchanged = storage_active_pin.fd >= 0 &&
+      !strcmp(best.path,storage_active_pin.path) &&
+      best.dev == storage_active_pin.dev && best.ino == storage_active_pin.ino &&
+      storage_pin_matches(&storage_active_pin);
+  pthread_mutex_unlock(&storage_pin_lock);
+  /* Refresh the held descriptor even if the slot and stat identity match:
+   * after a detach/reinsert, the OS can reuse device and inode numbers. */
+  storage_bind(&best);
+  return unchanged ? 0 : 1;
+}
+
+static inline int storage_choose_initial_usb(void) {
+  return storage_refresh_binding() < 0 ? -1 : 0;
 }
 
 /* A one-shot startup diagnostic, separate from the native backup toasts.
@@ -141,24 +377,73 @@ static int storage_startup_conflict_message(char *message, size_t cap) {
   return n > 0 && (size_t)n < cap - used;
 }
 
-/* This marker is not backup content. Never remove or overwrite any other
- * drive's data to establish selection. */
+
 static int storage_mark_active(void) {
-  char mark[PATH_MAX];
-  if(snprintf(mark, sizeof mark, "%s/%s", STORAGE_ROOT,
-              STORAGE_ACTIVE_MARKER) >= (int)sizeof mark) return -1;
-  struct stat existing;
-  if(!lstat(mark, &existing))
-    return S_ISREG(existing.st_mode) ? 0 : -1;
-  if(errno != ENOENT) return -1;
-  int fd = open(mark, O_CREAT | O_WRONLY | O_EXCL, 0600);
-  if(fd < 0) return -1;
-  char data[48];
-  int n = snprintf(data, sizeof data, "%s\n", USB_ROOT);
-  int rc = n > 0 && (size_t)n < sizeof data &&
-           write(fd, data, (size_t)n) == n && !fsync(fd) ? 0 : -1;
-  if(close(fd)) rc = -1;
-  return rc;
+  if(!storage_active_online()) return -1;
+  char id[STORAGE_ID_LEN+1];
+  int dir=openat(storage_active_pin.fd,"ps5save-plus",
+                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if(dir < 0) return -1;
+  int rc=storage_read_id(dir,STORAGE_ACTIVE_MARKER,id,1);
+  if(rc < 0 || (storage_active_id[0] &&
+     (rc != 1 || strcmp(storage_active_id,id)))) {close(dir);return -1;}
+  if(rc == 0 && (storage_random_id(id) ||
+      storage_write_id(dir,STORAGE_ACTIVE_MARKER,id))) {close(dir);return -1;}
+  close(dir);
+  if(!storage_active_id[0]) {
+    /* Flush the marker before publishing its identity internally. Some
+     * filesystems reject directory fsync; sync is a best-effort fallback.
+     * Cross-volume moves still retain the source on uncertain durability. */
+    sync();
+    int saved=storage_save_selection(id);
+    if(saved==-1) return -1;
+    if(saved==-2) {
+      sync();
+      int state=open(STORAGE_STATE_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+      char check[STORAGE_ID_LEN+1];
+      int valid=state>=0 && storage_read_id(state,STORAGE_STATE_FILE,check,0)==1 &&
+                !strcmp(check,id);
+      if(state>=0)close(state);
+      if(!valid)return -1;
+    }
+    memcpy(storage_active_id,id,sizeof storage_active_id);
+  }
+  return 0;
+}
+
+/* The device-list response contains a short-lived capability for the exact
+ * mounted directory the browser saw. Never interpret a stale path as a
+ * migration request after a reboot or after the USB numbering changes. */
+static inline int storage_offer_device(const char *path, char *id,
+                                       uint64_t *free_bytes, uint64_t *total_bytes) {
+  int slot=storage_usb_number(path);
+  storage_pin_t p;
+  if(slot < 0 || storage_pin_open(path,&p)) return -1;
+  if(!storage_usb_online(path,free_bytes,total_bytes) || storage_random_id(id)) {
+    storage_pin_close(&p);return -1;
+  }
+  pthread_mutex_lock(&storage_pin_lock);
+  storage_pin_close(&storage_offers[slot]);
+  storage_offers[slot]=p;
+  memcpy(storage_offer_ids[slot],id,STORAGE_ID_LEN+1);
+  storage_offer_expiry[slot]=time(NULL)+120;
+  pthread_mutex_unlock(&storage_pin_lock);
+  return 0;
+}
+
+static inline int storage_capture_offer(const char *path, const char *id,
+                                       storage_pin_t *out) {
+  int slot=storage_usb_number(path);
+  out->fd=-1;
+  if(slot < 0 || !storage_valid_id(id)) return -1;
+  pthread_mutex_lock(&storage_pin_lock);
+  storage_pin_t *p=&storage_offers[slot];
+  if(time(NULL)<storage_offer_expiry[slot] && !strcmp(id,storage_offer_ids[slot]) &&
+     storage_pin_matches(p)) {
+    *out=*p;out->fd=dup(p->fd);
+  }
+  pthread_mutex_unlock(&storage_pin_lock);
+  return out->fd < 0 ? -1 : 0;
 }
 
 #endif
