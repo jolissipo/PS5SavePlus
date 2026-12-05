@@ -2,6 +2,7 @@
  * Never use internal PS5 storage as the destination for backup data. */
 #ifndef PS5SAVE_USB_STORAGE_H
 #define PS5SAVE_USB_STORAGE_H
+#include "ps5_at.h"
 #define STORAGE_USB_SLOTS 8
 #ifndef STORAGE_USB_PREFIX
 #define STORAGE_USB_PREFIX "/mnt/usb"
@@ -93,6 +94,28 @@ static pthread_mutex_t storage_view_lock = PTHREAD_MUTEX_INITIALIZER;
 static char storage_active_id[STORAGE_ID_LEN+1];
 static int storage_selection_loaded;
 static int storage_selection_invalid;
+/* Status is also visible without a writable USB. */
+static atomic_int storage_status_reason;
+static atomic_int storage_status_errno;
+enum { STORAGE_OK, STORAGE_NO_MOUNT, STORAGE_PIN_FAILED, STORAGE_ID_MISSING,
+       STORAGE_AMBIGUOUS, STORAGE_STATE_INVALID, STORAGE_MARKER_INVALID,
+       STORAGE_PREPARE_FAILED, STORAGE_ID_WRITE_FAILED };
+static inline void storage_diagnostic(int why,int error) {
+  atomic_store(&storage_status_errno,error);atomic_store(&storage_status_reason,why);
+}
+static inline const char *storage_diagnostic_text(void) {
+  switch(atomic_load(&storage_status_reason)) {
+    case STORAGE_NO_MOUNT: return "No writable mounted USB detected";
+    case STORAGE_PIN_FAILED: return "USB detected but its directory could not be opened safely";
+    case STORAGE_ID_MISSING: return "Remembered backup USB not found";
+    case STORAGE_AMBIGUOUS: return "Multiple matching backup USBs; selection is ambiguous";
+    case STORAGE_STATE_INVALID: return "Internal USB identity file is invalid or unreadable";
+    case STORAGE_MARKER_INVALID: return "USB identity marker is invalid or unreadable";
+    case STORAGE_PREPARE_FAILED: return "Could not prepare the backup directory or configuration";
+    case STORAGE_ID_WRITE_FAILED: return "Could not persist the USB identity";
+    default: return "USB ready";
+  }
+}
 
 static void storage_pin_close(storage_pin_t *p) {
   if(p->fd >= 0) close(p->fd);
@@ -110,20 +133,17 @@ static int storage_pin_matches(const storage_pin_t *p) {
 
 static int storage_pin_open(const char *path, storage_pin_t *p) {
   struct stat st;
-  struct statfs fs;
   memset(p, 0, sizeof *p);
   p->fd = -1;
   if(!storage_usb_online(path, NULL, NULL)) return -1;
   p->fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   if(p->fd < 0) return -1;
-  if(fstat(p->fd, &st) || !S_ISDIR(st.st_mode) || fstatfs(p->fd, &fs)) {
-    storage_pin_close(p); return -1;
+  /* statfs(path) was already checked by storage_usb_online. Confirm the
+   * opened root using stat/fstat identity; do not require a second mount-name
+   * query through a directory fd on Sony exFAT. */
+  if(fstat(p->fd, &st) || !S_ISDIR(st.st_mode)) {
+    int saved=errno;storage_pin_close(p);errno=saved?saved:ENOTDIR;return -1;
   }
-#ifndef PS5SAVE_USB_TEST
-  if(strcmp(fs.f_mntonname, path) || (fs.f_flags & MNT_RDONLY)) {
-    storage_pin_close(p); return -1;
-  }
-#endif
   snprintf(p->path, sizeof p->path, "%s", path);
   p->dev = st.st_dev; p->ino = st.st_ino;
   if(!storage_pin_matches(p)) { storage_pin_close(p); return -1; }
@@ -159,7 +179,7 @@ static int storage_valid_id(const char *s) {
  * or unreadable data. A corrupt console selection never triggers fallback. */
 static int storage_read_id(int dir, const char *name, char *out, int legacy) {
   char data[PATH_MAX+2];
-  int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW);
+  int fd = ps5_at_open(dir, name,O_RDONLY | O_NOFOLLOW,0);
   if(fd < 0) return errno == ENOENT ? 0 : -1;
   struct stat st;
   if(fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size < 1 ||
@@ -180,7 +200,7 @@ static int storage_read_id(int dir, const char *name, char *out, int legacy) {
 }
 
 static int storage_read_marker(const storage_pin_t *p, char *id) {
-  int dir = openat(p->fd,"ps5save-plus",O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  int dir = ps5_at_open(p->fd,"ps5save-plus",O_RDONLY | O_DIRECTORY | O_NOFOLLOW,0);
   if(dir < 0) return errno == ENOENT ? 0 : -1;
   int rc = storage_read_id(dir,STORAGE_ACTIVE_MARKER,id,1);
   close(dir); return rc;
@@ -191,17 +211,17 @@ static int storage_write_id(int dir, const char *name, const char *id) {
   if(snprintf(tmp,sizeof tmp,"%s.part",name) >= (int)sizeof tmp) return -1;
   int n = snprintf(data,sizeof data,"%s\n",id);
   if(n != STORAGE_ID_LEN+1) return -1;
-  if(unlinkat(dir,tmp,0) && errno != ENOENT) return -1;
-  int fd = openat(dir,tmp,O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW,0600);
+  if(ps5_at_unlink(dir,tmp,0) && errno != ENOENT) return -1;
+  int fd = ps5_at_open(dir,tmp,O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW,0600);
   if(fd < 0) return -1;
   int ok = write(fd,data,(size_t)n) == n && !fsync(fd);
   if(close(fd)) ok=0;
-  if(ok && !renameat(dir,tmp,dir,name)) return 0;
-  unlinkat(dir,tmp,0); return -1;
+  if(ok && !ps5_at_rename(dir,tmp,dir,name)) return 0;
+  ps5_at_unlink(dir,tmp,0); return -1;
 }
 
 static int storage_load_selection(void) {
-  if(storage_selection_loaded) return storage_selection_invalid ? -1 : 0;
+  if(storage_selection_loaded && !storage_selection_invalid) return 0;
   int dir = open(STORAGE_STATE_DIR,O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   int rc = dir < 0 ? (errno == ENOENT ? 0 : -1) :
              storage_read_id(dir,STORAGE_STATE_FILE,storage_active_id,0);
@@ -285,13 +305,13 @@ static int storage_priority(const storage_pin_t *p) {
   int marker = storage_read_marker(p,id);
   if(marker < 0) return -1;
   if(marker == 1) return 5;
-  if(!fstatat(p->fd,"ps5save-plus/" STORAGE_ACTIVE_MARKER,&st,AT_SYMLINK_NOFOLLOW)
+  if(!ps5_at_stat(p->fd,"ps5save-plus/" STORAGE_ACTIVE_MARKER,&st,AT_SYMLINK_NOFOLLOW)
      && S_ISREG(st.st_mode)) return 4;
-  if(!fstatat(p->fd,"ps5save-plus/backup.conf",&st,AT_SYMLINK_NOFOLLOW)
+  if(!ps5_at_stat(p->fd,"ps5save-plus/backup.conf",&st,AT_SYMLINK_NOFOLLOW)
      && S_ISREG(st.st_mode)) return 3;
-  if(!fstatat(p->fd,"backup.conf",&st,AT_SYMLINK_NOFOLLOW)
+  if(!ps5_at_stat(p->fd,"backup.conf",&st,AT_SYMLINK_NOFOLLOW)
      && S_ISREG(st.st_mode)) return 2;
-  if(!fstatat(p->fd,"ps5save-plus/backup",&st,AT_SYMLINK_NOFOLLOW)
+  if(!ps5_at_stat(p->fd,"ps5save-plus/backup",&st,AT_SYMLINK_NOFOLLOW)
      && S_ISDIR(st.st_mode)) return 1;
   return 0;
 }
@@ -301,17 +321,20 @@ static int storage_priority(const storage_pin_t *p) {
  * Return 1 on a new binding, 0 if unchanged, -1 while unavailable. */
 static int storage_refresh_binding(void) {
   storage_expire_offers();
-  if(storage_load_selection()) {storage_bind(NULL);return -1;}
+  if(storage_load_selection()) {storage_diagnostic(STORAGE_STATE_INVALID,errno);storage_bind(NULL);return -1;}
   storage_pin_t best = {.fd=-1};
-  int highest=-1, ambiguous=0, invalid=0;
+  int highest=-1, ambiguous=0, invalid=0, mounted=0, pin_error=0, marker_error=0;
   uint64_t best_free=0;
   storage_existing_usb_mask=0;
   for(int i=0;i<STORAGE_USB_SLOTS;i++) {
     char path[PATH_MAX], id[STORAGE_ID_LEN+1];
     storage_pin_t p;
     snprintf(path,sizeof path,"%s%d",STORAGE_USB_PREFIX,i);
-    if(storage_pin_open(path,&p)) continue;
+    if(!storage_usb_online(path,NULL,NULL)) continue;
+    mounted++;
+    if(storage_pin_open(path,&p)) {pin_error=errno?errno:EIO;continue;}
     int rank=storage_priority(&p);
+    if(rank<0) marker_error=errno?errno:EINVAL;
     if(rank > 0) storage_existing_usb_mask |= 1u << i;
     if(storage_active_id[0]) {
       if(storage_read_marker(&p,id) != 1 || strcmp(id,storage_active_id)) {
@@ -333,8 +356,13 @@ static int storage_refresh_binding(void) {
   }
   if(best.fd < 0 || ambiguous || (!storage_active_id[0] && invalid && highest<4) ||
      !storage_pin_matches(&best)) {
+    int reason=ambiguous?STORAGE_AMBIGUOUS:(!mounted?STORAGE_NO_MOUNT:
+      (pin_error?STORAGE_PIN_FAILED:(marker_error?STORAGE_MARKER_INVALID:
+      (storage_active_id[0]?STORAGE_ID_MISSING:STORAGE_MARKER_INVALID))));
+    storage_diagnostic(reason,pin_error?pin_error:marker_error);
     storage_pin_close(&best);storage_bind(NULL);return -1;
   }
+  storage_diagnostic(STORAGE_OK,0);
   pthread_mutex_lock(&storage_pin_lock);
   int unchanged = storage_active_pin.fd >= 0 &&
       !strcmp(best.path,storage_active_pin.path) &&
@@ -381,8 +409,7 @@ static int storage_startup_conflict_message(char *message, size_t cap) {
 static int storage_mark_active(void) {
   if(!storage_active_online()) return -1;
   char id[STORAGE_ID_LEN+1];
-  int dir=openat(storage_active_pin.fd,"ps5save-plus",
-                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  int dir=ps5_at_open(storage_active_pin.fd,"ps5save-plus",O_RDONLY | O_DIRECTORY | O_NOFOLLOW,0);
   if(dir < 0) return -1;
   int rc=storage_read_id(dir,STORAGE_ACTIVE_MARKER,id,1);
   if(rc < 0 || (storage_active_id[0] &&
@@ -440,7 +467,7 @@ static inline int storage_capture_offer(const char *path, const char *id,
   storage_pin_t *p=&storage_offers[slot];
   if(time(NULL)<storage_offer_expiry[slot] && !strcmp(id,storage_offer_ids[slot]) &&
      storage_pin_matches(p)) {
-    *out=*p;out->fd=dup(p->fd);
+    *out=*p;out->fd=ps5_at_dup(p->fd);
   }
   pthread_mutex_unlock(&storage_pin_lock);
   return out->fd < 0 ? -1 : 0;

@@ -242,16 +242,27 @@ static void dashboard_serve_status(int fd) {
   pthread_mutex_lock(&dashboard_mutex);
   state = dashboard_state;
   pthread_mutex_unlock(&dashboard_mutex);
-  char buf[1024];
+  char buf[1600];
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+  int update;const char *update_info;char update_tag[UPDATE_TAG_CAP];
+  update_status(&update,&update_info,update_tag);
+#endif
   int n = snprintf(buf, sizeof buf,
-      "{\"version\":\"PS5Save+ development\","
+      "{\"version\":\"%s\","
       "\"running\":%s,\"hasRun\":%s,\"lastRun\":%lld,"
       "\"bytes\":%llu,\"copied\":%u,\"failed\":%u,"
       "\"skipped\":%u,\"deferred\":%s,\"snapshot\":%d,"
       "\"interval\":%ld,\"notifications\":%d,"
       "\"inGame\":%s,\"usbOnline\":%s,"
       "\"usbFree\":%llu,\"usbTotal\":%llu,"
-      "\"usbDevice\":\"%s\",\"usbMoving\":%s,\"usbPercent\":%u}",
+      "\"usbDevice\":\"%s\",\"usbMoving\":%s,\"usbPercent\":%u,"
+      "\"usbDiagnostic\":\"%s\",\"usbErrno\":%d,"
+      "\"updateState\":%d,\"updateMessage\":\"%s\",\"updateTag\":\"%s\"}",
+#ifdef PS5SAVE_RELEASE
+      PS5SAVE_RELEASE,
+#else
+      "development",
+#endif
       state.running ? "true" : "false",
       state.has_run ? "true" : "false",
       (long long)state.last_run,
@@ -264,9 +275,11 @@ static void dashboard_serve_status(int fd) {
       USB_ROOT,
 #ifdef PS5SAVE_DYNAMIC_STORAGE
       atomic_load(&storage_migrating) ? "true" : "false",
-      atomic_load(&storage_migration_percent)
+      atomic_load(&storage_migration_percent),
+      usb_online?"USB ready":storage_diagnostic_text(),atomic_load(&storage_status_errno),
+      update,update_info,update_tag
 #else
-      "false", 0u
+      "false", 0u,"",0,0,"Update service unavailable in host tests.",""
 #endif
   );
   if(n < 0 || (size_t)n >= sizeof buf) {
@@ -485,7 +498,8 @@ static void dashboard_request(int fd) {
   }
   if(strcmp(method, "POST") ||
      (strcmp(path, "/api/pair") && strcmp(path, "/api/unlock") &&
-      strcmp(path, "/api/session") && strcmp(path, "/api/config"))) {
+      strcmp(path, "/api/session") && strcmp(path, "/api/config") &&
+      strcmp(path, "/api/update"))) {
     dashboard_text(fd, 405, "Method not allowed");
     return;
   }
@@ -527,6 +541,14 @@ static void dashboard_request(int fd) {
     editor_unlock(fd, code, 6);
   } else if(!strcmp(path, "/api/config")) {
     editor_save(fd, req, body, needed);
+  } else if(!strcmp(path,"/api/update")) {
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    if(needed) dashboard_text(fd,400,"Update request must be empty.");
+    else if(update_begin(1)) dashboard_text(fd,429,"Please retry after 10 seconds.");
+    else dashboard_text(fd,200,"Update check requested.");
+#else
+    dashboard_text(fd,503,"Update service unavailable.");
+#endif
   }
 }
 

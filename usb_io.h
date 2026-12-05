@@ -29,7 +29,7 @@ static inline int storage_io_ref(const char *path, storage_io_ref_t *r) {
     p=&storage_active_pin;
   else if(storage_target_pin.fd>=0 && storage_target_pin.path[n]==path[n])
     p=&storage_target_pin;
-  if(p && storage_pin_matches(p)) r->fd=dup(p->fd);
+  if(p && storage_pin_matches(p)) r->fd=ps5_at_dup(p->fd);
   else {r->fd=-1;errno=ENODEV;}
   pthread_mutex_unlock(&storage_pin_lock);
   if(r->fd<0) return -1;
@@ -50,7 +50,7 @@ static inline int storage_io_open(const char *path,int flags,...) {
   }
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return -1;
-  int rc=r.fd==AT_FDCWD ? open(path,flags,mode) : openat(r.fd,r.relative,flags,mode);
+  int rc=r.fd==AT_FDCWD ? open(path,flags,mode) : ps5_at_open(r.fd,r.relative,flags,mode);
   storage_io_done(&r);return rc;
 }
 
@@ -63,7 +63,7 @@ static inline FILE *storage_io_fopen(const char *path,const char *mode) {
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return NULL;
   if(r.fd==AT_FDCWD) return fopen(path,mode);
-  int fd=openat(r.fd,r.relative,flags,0666);
+  int fd=ps5_at_open(r.fd,r.relative,flags,0666);
   storage_io_done(&r);
   if(fd<0) return NULL;
   FILE *f=fdopen(fd,mode);
@@ -75,7 +75,7 @@ static inline int storage_io_stat_impl(const char *path,struct stat *st,int flag
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return -1;
   int rc=r.fd==AT_FDCWD ? (flags ? lstat(path,st) : stat(path,st)) :
-                            fstatat(r.fd,r.relative,st,flags);
+                            ps5_at_stat(r.fd,r.relative,st,flags);
   storage_io_done(&r);return rc;
 }
 static inline int storage_io_stat(const char *path,struct stat *st) {
@@ -87,20 +87,33 @@ static inline int storage_io_lstat(const char *path,struct stat *st) {
 static inline int storage_io_access(const char *path,int mode) {
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return -1;
-  int rc=r.fd==AT_FDCWD ? access(path,mode) : faccessat(r.fd,r.relative,mode,0);
+  if(r.fd==AT_FDCWD) return access(path,mode);
+  /* PS5 kernel does not implement faccessat. All USB callers ask for R_OK
+   * on backup.conf; opening the file relative to the pinned mount is both
+   * the real operation we need and a faithful readability check. */
+  int rc=-1;
+  if(mode==F_OK) {
+    struct stat st;rc=ps5_at_stat(r.fd,r.relative,&st,0);
+  } else if(mode==R_OK) {
+    int fd=ps5_at_open(r.fd,r.relative,O_RDONLY|O_NONBLOCK,0);
+    if(fd>=0) {close(fd);rc=0;}
+  } else errno=ENOTSUP;
   storage_io_done(&r);return rc;
 }
 static inline int storage_io_mkdir(const char *path,mode_t mode) {
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return -1;
-  int rc=r.fd==AT_FDCWD ? mkdir(path,mode) : mkdirat(r.fd,r.relative,mode);
+  int rc;
+  if(r.fd==AT_FDCWD) rc=mkdir(path,mode);
+  else if(!strcmp(r.relative,".")) {errno=EEXIST;rc=-1;}
+  else rc=ps5_at_mkdir(r.fd,r.relative,mode);
   storage_io_done(&r);return rc;
 }
 static inline int storage_io_unlink_impl(const char *path,int flags) {
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return -1;
   int rc=r.fd==AT_FDCWD ? (flags ? rmdir(path) : unlink(path)) :
-                            unlinkat(r.fd,r.relative,flags);
+                            ps5_at_unlink(r.fd,r.relative,flags);
   storage_io_done(&r);return rc;
 }
 static inline int storage_io_unlink(const char *path) {
@@ -114,14 +127,14 @@ static inline int storage_io_rename(const char *from,const char *to) {
   if(storage_io_ref(from,&a)) return -1;
   if(storage_io_ref(to,&b)) {storage_io_done(&a);return -1;}
   int rc=a.fd==AT_FDCWD && b.fd==AT_FDCWD ? rename(from,to) :
-         renameat(a.fd,a.relative,b.fd,b.relative);
+         ps5_at_rename(a.fd,a.relative,b.fd,b.relative);
   storage_io_done(&b);storage_io_done(&a);return rc;
 }
 static inline DIR *storage_io_opendir(const char *path) {
   storage_io_ref_t r;
   if(storage_io_ref(path,&r)) return NULL;
   if(r.fd==AT_FDCWD) return opendir(path);
-  int fd=openat(r.fd,r.relative,O_RDONLY|O_DIRECTORY);
+  int fd=ps5_at_open(r.fd,r.relative,O_RDONLY|O_DIRECTORY,0);
   storage_io_done(&r);
   if(fd<0) return NULL;
   DIR *d=fdopendir(fd);
@@ -134,9 +147,19 @@ static inline int storage_io_statfs(const char *path,struct statfs *st) {
   int rc;
   if(r.fd==AT_FDCWD) rc=statfs(path,st);
   else {
-    int fd=openat(r.fd,r.relative,O_RDONLY);
-    if(fd<0) rc=-1;
-    else {rc=fstatfs(fd,st);int saved=errno;close(fd);errno=saved;}
+    /* statfs is a read-only query. Use the same path-based query verified
+     * on PS5 before v0.1.3, and discard results if the mount identity
+     * no longer matches the held root. Writes remain fd-relative. */
+    rc=statfs(path,st);
+    if(!rc) {
+      char root[sizeof STORAGE_USB_PREFIX+1];
+      size_t len=strlen(STORAGE_USB_PREFIX)+1;
+      memcpy(root,path,len);root[len]=0;
+      struct stat held,current;
+      if(fstat(r.fd,&held)||stat(root,&current)||
+         held.st_dev!=current.st_dev||held.st_ino!=current.st_ino||
+         !storage_usb_online(root,NULL,NULL)) {errno=ENODEV;rc=-1;}
+    }
   }
   storage_io_done(&r);return rc;
 }
@@ -148,7 +171,7 @@ static inline int storage_io_utimes(const char *path,const struct timeval tv[2])
   if(tv) for(int i=0;i<2;i++) {
     ts[i].tv_sec=tv[i].tv_sec;ts[i].tv_nsec=tv[i].tv_usec*1000;
   }
-  int rc=utimensat(r.fd,r.relative,tv?ts:NULL,0);
+  int rc=ps5_at_times(r.fd,r.relative,tv?ts:NULL,0);
   storage_io_done(&r);return rc;
 }
 

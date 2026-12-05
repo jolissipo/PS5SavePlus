@@ -1,0 +1,328 @@
+/* Independent release updater. Network I/O runs on a worker; only the
+ * backup main loop can hand a verified ELF to the local PS5 ELF loader.
+ * Nothing writes to backup USBs, or to an unknown autoloader path. */
+#ifndef PS5SAVE_UPDATER_H
+#define PS5SAVE_UPDATER_H
+#include <curl/curl.h>
+#include <mbedtls/sha256.h>
+#include "update_format.h"
+
+#define UPDATE_REPO "https://github.com/jolissipo/PS5SavePlus/releases"
+#define UPDATE_LATEST UPDATE_REPO "/latest/download/ps5saveplus-update.txt"
+#define UPDATE_DIR "/user/data/ps5save/updates"
+#define UPDATE_CACHE UPDATE_DIR "/update.elf"
+#define UPDATE_META UPDATE_DIR "/update.txt"
+#define UPDATE_ATTEMPT UPDATE_DIR "/attempt.txt"
+#define UPDATE_ID_PREFIX "PS5SAVEPLUS_RELEASE="
+static const char update_identity[] __attribute__((used)) = UPDATE_ID_PREFIX PS5SAVE_RELEASE;
+
+__asm__(".section .rodata\n"
+        ".balign 8\n"
+        ".global updater_ca_start\n"
+        "updater_ca_start:\n"
+        ".incbin \"updater_ca.pem\"\n"
+        ".global updater_ca_end\n"
+        "updater_ca_end:\n"
+        ".previous\n");
+extern const unsigned char updater_ca_start[],updater_ca_end[];
+
+enum { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_READY, UPDATE_APPLYING, UPDATE_CURRENT, UPDATE_ERROR };
+static pthread_mutex_t update_mutex=PTHREAD_MUTEX_INITIALIZER;
+static int update_state=UPDATE_IDLE;
+static const char *update_message="Waiting for startup check.";
+static update_manifest_t update_pending;
+static time_t update_last_check;
+static int update_curl_ready;
+
+static void update_report(int state,const char *message) {
+  pthread_mutex_lock(&update_mutex);
+  update_state=state;update_message=message;
+  pthread_mutex_unlock(&update_mutex);
+}
+static void update_status(int *state,const char **message,char tag[UPDATE_TAG_CAP]) {
+  pthread_mutex_lock(&update_mutex);
+  *state=update_state;*message=update_message;
+  memcpy(tag,update_pending.tag,UPDATE_TAG_CAP);
+  pthread_mutex_unlock(&update_mutex);
+}
+static int update_directory(void) {
+  if(mkdir("/user/data/ps5save",0700)&&errno!=EEXIST)return -1;
+  struct stat st;
+  if(lstat("/user/data/ps5save",&st)||!S_ISDIR(st.st_mode))return -1;
+  if(mkdir(UPDATE_DIR,0700)&&errno!=EEXIST)return -1;
+  return lstat(UPDATE_DIR,&st)||!S_ISDIR(st.st_mode)?-1:0;
+}
+static int update_write_atomic(const char *path,const unsigned char *data,size_t size) {
+  char part[PATH_MAX];
+  int n=snprintf(part,sizeof part,"%s.part",path);
+  if(n<0||(size_t)n>=sizeof part)return -1;
+  if(unlink(part)&&errno!=ENOENT)return -1;
+  int fd=open(part,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+  if(fd<0)return -1;
+  size_t off=0;
+  while(off<size) {
+    ssize_t w=write(fd,data+off,size-off);
+    if(w<0&&errno==EINTR)continue;
+    if(w<=0)break;
+    off+=(size_t)w;
+  }
+  int ok=off==size&&!fsync(fd);
+  if(close(fd))ok=0;
+  if(ok&&!rename(part,path)){sync();return 0;}
+  unlink(part);return -1;
+}
+static unsigned char *update_read(const char *path,size_t cap,size_t *size) {
+  *size=0;
+  int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+  if(fd<0)return NULL;
+  struct stat st;
+  if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||(uint64_t)st.st_size>cap) {
+    close(fd);return NULL;
+  }
+  size_t len=(size_t)st.st_size;
+  unsigned char *buf=malloc(len);
+  if(!buf){close(fd);return NULL;}
+  size_t off=0;
+  while(off<len) {
+    ssize_t r=read(fd,buf+off,len-off);
+    if(r<0&&errno==EINTR)continue;
+    if(r<=0)break;
+    off+=(size_t)r;
+  }
+  unsigned char extra;
+  ssize_t more=read(fd,&extra,1);
+  close(fd);
+  if(off!=len||more!=0){free(buf);return NULL;}
+  *size=len;return buf;
+}
+static int update_same(const update_manifest_t *a,const update_manifest_t *b) {
+  return a->size==b->size&&!strcmp(a->tag,b->tag)&&!strcmp(a->sha256,b->sha256);
+}
+static int update_read_meta(const char *path,update_manifest_t *m) {
+  size_t n;unsigned char *b=update_read(path,UPDATE_MANIFEST_CAP-1,&n);
+  if(!b)return -1;
+  int rc=update_manifest_parse(b,n,m);free(b);return rc;
+}
+static int update_payload_valid(const update_manifest_t *m,const unsigned char *data,size_t n) {
+  if(n!=m->size||!update_elf_valid(data,n))return 0;
+  unsigned char hash[32];
+  if(mbedtls_sha256(data,n,hash,0))return 0;
+  char hex[65];
+  static const char digits[]="0123456789abcdef";
+  for(unsigned i=0;i<32;i++){hex[i*2]=digits[hash[i]>>4];hex[i*2+1]=digits[hash[i]&15];}
+  hex[64]=0;
+  if(strcmp(hex,m->sha256))return 0;
+  /* An asset accidentally built from a different VERSION must not launch. */
+  char identity[sizeof UPDATE_ID_PREFIX+UPDATE_TAG_CAP];
+  int len=snprintf(identity,sizeof identity,"%s%s",UPDATE_ID_PREFIX,m->tag);
+  if(len<0||(size_t)len>=sizeof identity||(size_t)len>=n)return 0;
+  for(size_t i=0;i+(size_t)len<n;i++)
+    if(data[i]=='P'&&!memcmp(data+i,identity,(size_t)len+1))return 1;
+  return 0;
+}
+static unsigned char *update_read_payload(const update_manifest_t *m) {
+  size_t n;unsigned char *b=update_read(UPDATE_CACHE,m->size,&n);
+  if(b&&!update_payload_valid(m,b,n)){free(b);b=NULL;}
+  return b;
+}
+static int update_cached(update_manifest_t *m) {
+  if(update_read_meta(UPDATE_META,m)||!update_newer(m->tag,PS5SAVE_RELEASE))return 0;
+  unsigned char *b=update_read_payload(m);
+  if(!b)return 0;
+  free(b);return 1;
+}
+typedef struct {unsigned char *data;size_t used,cap;} update_buffer_t;
+static size_t update_receive(char *ptr,size_t size,size_t count,void *arg) {
+  update_buffer_t *b=arg;
+  if(size&&count>SIZE_MAX/size)return 0;
+  size_t n=size*count;
+  if(n>b->cap-b->used)return 0;
+  memcpy(b->data+b->used,ptr,n);b->used+=n;return n;
+}
+static int update_https(const char *url,unsigned char *data,size_t cap,size_t *size) {
+  *size=0;
+  if(!update_curl_ready)return -1;
+  CURL *c=curl_easy_init();
+  if(!c)return -1;
+  update_buffer_t b={data,0,cap};
+  struct curl_blob ca={(void *)updater_ca_start,
+                       (size_t)(updater_ca_end-updater_ca_start),CURL_BLOB_NOCOPY};
+  CURLcode code=CURLE_OK;
+#define UPDATE_OPT(option,value) do {if(code==CURLE_OK)code=curl_easy_setopt(c,option,value);}while(0)
+  UPDATE_OPT(CURLOPT_URL,url);
+  UPDATE_OPT(CURLOPT_USERAGENT,"PS5SavePlus/" PS5SAVE_RELEASE);
+  UPDATE_OPT(CURLOPT_PROTOCOLS_STR,"https");
+  UPDATE_OPT(CURLOPT_REDIR_PROTOCOLS_STR,"https");
+  UPDATE_OPT(CURLOPT_FOLLOWLOCATION,1L);
+  UPDATE_OPT(CURLOPT_MAXREDIRS,5L);
+  UPDATE_OPT(CURLOPT_CAINFO_BLOB,&ca);
+  UPDATE_OPT(CURLOPT_SSL_VERIFYPEER,1L);
+  UPDATE_OPT(CURLOPT_SSL_VERIFYHOST,2L);
+  UPDATE_OPT(CURLOPT_FAILONERROR,1L);
+  UPDATE_OPT(CURLOPT_CONNECTTIMEOUT,8L);
+  UPDATE_OPT(CURLOPT_TIMEOUT,60L);
+  UPDATE_OPT(CURLOPT_NOSIGNAL,1L);
+  UPDATE_OPT(CURLOPT_WRITEFUNCTION,update_receive);
+  UPDATE_OPT(CURLOPT_WRITEDATA,&b);
+#undef UPDATE_OPT
+  if(code==CURLE_OK)code=curl_easy_perform(c);
+  long status=0;
+  if(code==CURLE_OK)curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);
+  curl_easy_cleanup(c);
+  if(code!=CURLE_OK||status!=200||!b.used)return -1;
+  *size=b.used;return 0;
+}
+static void update_queue(const update_manifest_t *m,int manual) {
+  update_manifest_t attempted;
+  if(!manual&&!update_read_meta(UPDATE_ATTEMPT,&attempted)&&update_same(m,&attempted)) {
+    update_report(UPDATE_ERROR,"Previous handoff was not confirmed. Check for updates to retry.");
+    return;
+  }
+  pthread_mutex_lock(&update_mutex);
+  update_pending=*m;update_state=UPDATE_READY;
+  update_message="Verified update ready. Waiting for the backup service to be idle.";
+  pthread_mutex_unlock(&update_mutex);
+}
+static void *update_worker(void *arg) {
+  int manual=(int)(intptr_t)arg;
+  if(update_directory()) {update_report(UPDATE_ERROR,"Update storage is unavailable.");return NULL;}
+  update_manifest_t cached,remote;
+  int have_cache=update_cached(&cached);
+  unsigned char manifest[UPDATE_MANIFEST_CAP];size_t n=0;
+  if(update_https(UPDATE_LATEST,manifest,sizeof manifest-1,&n)||
+     update_manifest_parse(manifest,n,&remote)) {
+    if(have_cache)update_queue(&cached,manual);
+    else update_report(UPDATE_ERROR,"Could not verify GitHub release. Check network and console date.");
+    return NULL;
+  }
+  /* Prefer a verified cached release to an older latest pointer. */
+  if(have_cache&&!update_newer(remote.tag,cached.tag)) {
+    update_queue(&cached,manual);return NULL;
+  }
+  if(!update_newer(remote.tag,PS5SAVE_RELEASE)) {
+    update_report(UPDATE_CURRENT,"No newer release available.");return NULL;
+  }
+  char url[256];
+  int len=snprintf(url,sizeof url,UPDATE_REPO "/download/%s/ps5saveplus_%s.elf",
+                   remote.tag,remote.tag);
+  if(len<0||(size_t)len>=sizeof url) {
+    update_report(UPDATE_ERROR,"Invalid release asset name.");return NULL;
+  }
+  unsigned char *data=malloc(remote.size);
+  if(!data) {update_report(UPDATE_ERROR,"Not enough memory to verify the update.");return NULL;}
+  size_t got=0;
+  int ok=!update_https(url,data,remote.size,&got)&&update_payload_valid(&remote,data,got);
+  if(!ok) {
+    free(data);
+    if(have_cache)update_queue(&cached,manual);
+    else update_report(UPDATE_ERROR,"Update download or SHA-256/ELF verification failed.");
+    return NULL;
+  }
+  ok=!update_write_atomic(UPDATE_CACHE,data,got)&&!update_write_atomic(UPDATE_META,manifest,n);
+  free(data);
+  if(!ok) {update_report(UPDATE_ERROR,"Could not save verified update.");return NULL;}
+  update_queue(&remote,manual);return NULL;
+}
+/* Returns 0 accepted/already checking, -1 if throttled or unable to start. */
+static int update_begin(int manual) {
+  pthread_mutex_lock(&update_mutex);
+  if(update_state==UPDATE_CHECKING||update_state==UPDATE_READY||update_state==UPDATE_APPLYING) {
+    pthread_mutex_unlock(&update_mutex);return 0;
+  }
+  time_t now=time(NULL);
+  if(manual&&update_last_check&&now>=update_last_check&&now-update_last_check<10) {
+    pthread_mutex_unlock(&update_mutex);return -1;
+  }
+  update_last_check=now;update_state=UPDATE_CHECKING;
+  update_message="Checking GitHub releases.";
+  memset(&update_pending,0,sizeof update_pending);
+  pthread_t t;
+  if(pthread_create(&t,NULL,update_worker,(void *)(intptr_t)manual)) {
+    update_state=UPDATE_ERROR;update_message="Could not start update worker.";
+    pthread_mutex_unlock(&update_mutex);return -1;
+  }
+  pthread_detach(t);pthread_mutex_unlock(&update_mutex);return 0;
+}
+static void update_start(void) {
+  update_curl_ready=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
+  (void)update_begin(0);
+}
+/* Old bootstrap ELFs must be able to launch the verified cached release on
+ * later boots. Only clear a failed-handoff guard after the new code has
+ * completed a real backup pass. */
+static void update_confirm_running(void) {
+  update_manifest_t attempted;
+  if(!update_read_meta(UPDATE_ATTEMPT,&attempted)&&!strcmp(attempted.tag,PS5SAVE_RELEASE))
+    (void)unlink(UPDATE_ATTEMPT);
+}
+static double update_clock(void) {
+  struct timespec ts;if(clock_gettime(CLOCK_MONOTONIC,&ts))return 0;
+  return ts.tv_sec+ts.tv_nsec/1000000000.0;
+}
+static int update_send(const unsigned char *data,size_t size) {
+  int fd=socket(AF_INET,SOCK_STREAM,0);
+  if(fd<0)return -1;
+  int flags=fcntl(fd,F_GETFL,0);
+  if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){close(fd);return -1;}
+  struct sockaddr_in addr={0};
+  addr.sin_family=AF_INET;addr.sin_port=htons(9021);
+  addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+  int rc=connect(fd,(struct sockaddr *)&addr,sizeof addr);
+  if(rc&&errno!=EINPROGRESS){close(fd);return -1;}
+  double deadline=update_clock()+12.0;
+  size_t sent=0;
+  while(sent<size) {
+    double left=deadline-update_clock();
+    if(left<=0)break;
+    struct pollfd p={.fd=fd,.events=POLLOUT};
+    int ready=poll(&p,1,(int)(left*1000)+1);
+    if(ready<0&&errno==EINTR)continue;
+    if(ready<=0||!(p.revents&POLLOUT)||(p.revents&(POLLERR|POLLHUP|POLLNVAL)))break;
+    int err=0;socklen_t elen=sizeof err;
+    if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&elen)||err)break;
+    size_t chunk=size-sent;if(chunk>65536)chunk=65536;
+    ssize_t w=send(fd,data+sent,chunk,0);
+    if(w<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
+    if(w<=0)break;
+    sent+=(size_t)w;
+  }
+  rc=sent==size?shutdown(fd,SHUT_WR):-1;
+  close(fd);return rc;
+}
+/* Called exclusively between backup passes and migrations. If a valid new
+ * process requests the existing instance lock, the old main loop exits.
+ * Failure to send/start never proactively stops the old instance. */
+static int update_apply_if_ready(int lock) {
+  pthread_mutex_lock(&update_mutex);
+  if(update_state!=UPDATE_READY) {pthread_mutex_unlock(&update_mutex);return 0;}
+  update_manifest_t m=update_pending;
+  update_state=UPDATE_APPLYING;update_message="Handing verified ELF to local loader.";
+  pthread_mutex_unlock(&update_mutex);
+  unsigned char *data=update_read_payload(&m);
+  if(!data) {update_report(UPDATE_ERROR,"Cached update no longer passes verification.");return 0;}
+  char attempt[UPDATE_MANIFEST_CAP];
+  int n=snprintf(attempt,sizeof attempt,UPDATE_MAGIC "%s\n%zu\n%s\n",m.tag,m.size,m.sha256);
+  if(n<=0||(size_t)n>=sizeof attempt||
+     update_write_atomic(UPDATE_ATTEMPT,(const unsigned char *)attempt,(size_t)n)) {
+    free(data);update_report(UPDATE_ERROR,"Could not record safe update handoff.");return 0;
+  }
+  int sent=update_send(data,m.size);free(data);
+  if(sent) {
+    update_report(UPDATE_ERROR,"Local ELF loader (TCP 9021) unavailable or transfer failed. Current payload kept running.");
+    return 0;
+  }
+  double deadline=update_clock()+15.0;
+  while(update_clock()<deadline) {
+    struct pollfd p={.fd=lock,.events=POLLIN};
+    int ready=poll(&p,1,250);
+    if(ready<0&&errno==EINTR)continue;
+    if(ready<0||(p.revents&(POLLERR|POLLHUP|POLLNVAL)))break;
+    if(ready>0&&(p.revents&POLLIN)) {
+      int fd=accept(lock,NULL,NULL);if(fd>=0)close(fd);
+      return 1;
+    }
+  }
+  update_report(UPDATE_ERROR,"ELF sent but new instance not confirmed. Current payload kept running.");
+  return 0;
+}
+#endif

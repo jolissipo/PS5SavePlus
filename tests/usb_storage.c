@@ -332,6 +332,10 @@ int main(void) {
   file_expect(path,"other USB saves");
   assert(storage_refresh_binding()==1 && !strcmp(USB_ROOT,first));
   assert(storage_active_online());
+  assert(!storage_io_access(CONF_PATH,R_OK));
+  assert(!storage_io_access(CONF_PATH,F_OK));
+  snprintf(path,sizeof path,"%s/nonexistent.conf",STORAGE_ROOT);
+  assert(storage_io_access(path,R_OK)<0 && errno==ENOENT);
   snprintf(dst,sizeof dst,"%s/file.bin",BACKUP_ROOT);
   index_load();
   assert(file_current(source,dst,&src));

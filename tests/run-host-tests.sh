@@ -41,3 +41,6 @@ ${CC:-cc} ${CFLAGS:-} -std=c11 -D_DEFAULT_SOURCE -UNDEBUG -Wall -Wextra -Werror 
   -DTEST_ROOT="\"$test_dir/usb-fixture\"" \
   tests/usb_storage.c -o "$test_dir/usb-storage"
 "$test_dir/usb-storage"
+
+${CC:-cc} ${CFLAGS:-} -std=c11 -Wall -Wextra -Werror tests/update_format.c -o "$test_dir/update-format"
+"$test_dir/update-format"

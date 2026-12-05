@@ -209,7 +209,7 @@ int sceNotificationSend(int user_id, bool is_logged, const char *payload);
 #ifndef NOTIFICATION_ICON_DIR
 #define NOTIFICATION_ICON_DIR "/user/data/ps5save"
 #endif
-#define PS5SAVE_RELEASE "v0.1.3-alpha"
+#define PS5SAVE_RELEASE "v0.1.4-alpha"
 #define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification-v4.png"
 
 static const char PS5SAVE_VERSION[] = PS5SAVE_RELEASE;
@@ -617,6 +617,7 @@ notify_progress(unsigned percent) {
 
 #ifndef BACKUP_HOST_TEST
 #include "usb_storage.h"
+#include "updater.h"
 #include "usb_io.h"
 static atomic_int backup_copy_active;
 #endif
@@ -979,14 +980,17 @@ static int storage_refresh_service(void) {
   snprintf(old,sizeof old,"%s",USB_ROOT);
   int rc=storage_refresh_binding();
   if(rc>=0 && (!storage_active_id[0] || rc>0)) {
-    if(storage_prepare() || storage_mark_active()) {
+    int prepare=storage_prepare();
+    int mark=prepare?0:storage_mark_active();
+    if(prepare||mark) {
+      storage_diagnostic(prepare?STORAGE_PREPARE_FAILED:STORAGE_ID_WRITE_FAILED,errno);
       storage_bind(NULL);
       rc=-1;
     }
   }
   if(rc<0) {
     if(available!=0) {
-      logq("WARNING: Backup USB unavailable or ambiguous. Backups paused.");
+      logq("WARNING: %s (errno %d). Backups paused.",storage_diagnostic_text(),atomic_load(&storage_status_errno));
       if(storage_pending_pin.fd>=0) {
         storage_pin_close(&storage_pending_pin);
         logq("WARNING: Pending USB transfer cancelled. Select the destination again.");
@@ -3176,6 +3180,7 @@ static int wait_until(double due, int *lock) {
       backup_resume_requested = 0;
       if(restore_instance_lock(lock)) return 3;
     }
+    if(update_apply_if_ready(*lock)) return 1;
     int storage_state=storage_refresh_service();
     if(storage_state>0) return 0;
     /* Detect invalidated lock sockets even without a resume signal. */
@@ -3272,6 +3277,7 @@ main(void) {
     logq("WARNING: Home-screen launcher installation failed; backup service continues.");
   dashboard_start();
   backup_power_guard_start();
+  update_start();
 #else
   if(storage_prepare()) {
     notify_problem(NOTICE_ERROR, "storage-layout", NULL,
@@ -3288,7 +3294,7 @@ main(void) {
 #endif
   }
 #ifndef BACKUP_HOST_TEST
-  if(result >= 0) usb_migrate_pending();
+  if(result >= 0) {update_confirm_running();usb_migrate_pending();}
 #endif
   /* An initial successful pass is the only time we confirm startup. */
   if(g_last_cycle_unchanged)
@@ -3349,6 +3355,7 @@ main(void) {
 #endif
 
 #ifndef BACKUP_HOST_TEST
+    update_confirm_running();
     usb_migrate_pending();
 #endif
     if(missing >= MISSING_TRIES) {

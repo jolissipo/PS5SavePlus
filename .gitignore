@@ -7,3 +7,6 @@ ps5saveplus_v*.elf
 *.core
 core
 .DS_Store
+
+.updater-deps/
+updater_ca.pem

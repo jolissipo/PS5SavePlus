@@ -1,0 +1,80 @@
+/* Strict update metadata and ELF checks, shared by PS5 and host tests. */
+#ifndef PS5SAVE_UPDATE_FORMAT_H
+#define PS5SAVE_UPDATE_FORMAT_H
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#define UPDATE_TAG_CAP 48
+#define UPDATE_MANIFEST_CAP 256
+#define UPDATE_MAX_ELF (16u*1024u*1024u)
+#define UPDATE_MAGIC "PS5SAVEPLUS-UPDATE-1\n"
+typedef struct { uint32_t major,minor,patch,alpha; int stable; } update_version_t;
+typedef struct { char tag[UPDATE_TAG_CAP]; size_t size; char sha256[65]; } update_manifest_t;
+
+static inline int update_number(const char **p,uint32_t *out) {
+  const char *s=*p;
+  if(*s<'0'||*s>'9'||(*s=='0'&&s[1]>='0'&&s[1]<='9')) return -1;
+  uint32_t n=0;
+  do {
+    unsigned digit=(unsigned)(*s-'0');
+    if(n>(UINT32_MAX-digit)/10) return -1;
+    n=n*10+digit;s++;
+  } while(*s>='0'&&*s<='9');
+  *out=n;*p=s;return 0;
+}
+static inline int update_version(const char *tag,update_version_t *v) {
+  memset(v,0,sizeof *v);
+  if(*tag++!='v'||update_number(&tag,&v->major)||*tag++!='.'||
+     update_number(&tag,&v->minor)||*tag++!='.'||update_number(&tag,&v->patch)) return -1;
+  if(!*tag) {v->stable=1;return 0;}
+  if(strncmp(tag,"-alpha",6)) return -1;
+  tag+=6;
+  if(!*tag)return 0;
+  if(*tag++!='.'||update_number(&tag,&v->alpha)||!v->alpha||*tag)return -1;
+  return 0;
+}
+static inline int update_newer(const char *candidate,const char *current) {
+  update_version_t a,b;
+  if(update_version(candidate,&a)||update_version(current,&b))return 0;
+  if(a.major!=b.major)return a.major>b.major;
+  if(a.minor!=b.minor)return a.minor>b.minor;
+  if(a.patch!=b.patch)return a.patch>b.patch;
+  if(a.stable!=b.stable)return a.stable>b.stable;
+  return a.alpha>b.alpha;
+}
+static inline int update_manifest_parse(const unsigned char *data,size_t len,update_manifest_t *m) {
+  if(len>=UPDATE_MANIFEST_CAP||len<sizeof UPDATE_MAGIC||memchr(data,0,len))return -1;
+  char buf[UPDATE_MANIFEST_CAP];memcpy(buf,data,len);buf[len]=0;
+  if(strncmp(buf,UPDATE_MAGIC,sizeof UPDATE_MAGIC-1))return -1;
+  char *tag=buf+sizeof UPDATE_MAGIC-1,*end=strchr(tag,'\n');
+  if(!end||end==tag||(size_t)(end-tag)>=sizeof m->tag)return -1;
+  *end++=0;
+  update_version_t v;if(update_version(tag,&v))return -1;
+  const char *size=end;uint32_t n;
+  if(update_number(&size,&n)||*size++!='\n'||n<64||n>UPDATE_MAX_ELF)return -1;
+  if(strlen(size)!=65||size[64]!='\n'||strspn(size,"0123456789abcdef")!=64)return -1;
+  memset(m,0,sizeof *m);strcpy(m->tag,tag);m->size=n;memcpy(m->sha256,size,64);
+  return 0;
+}
+static inline uint64_t update_le(const unsigned char *p,unsigned n) {
+  uint64_t r=0;for(unsigned i=0;i<n;i++)r|=(uint64_t)p[i]<<(8*i);return r;
+}
+/* Check the actual target executable layout before handing it to elfldr.
+ * Digest and TLS validation are separate, mandatory checks. */
+static inline int update_elf_valid(const unsigned char *b,size_t n) {
+  if(n<64||memcmp(b,"\177ELF\2\1\1",7)|| (b[7]!=0&&b[7]!=9) ||
+     (update_le(b+16,2)!=2&&update_le(b+16,2)!=3)||update_le(b+18,2)!=62||
+     update_le(b+20,4)!=1||update_le(b+52,2)!=64)return 0;
+  uint64_t ph=update_le(b+32,8),ents=update_le(b+54,2),count=update_le(b+56,2);
+  if(ents!=56||!count||ph<64||ph>n||count>(n-ph)/ents)return 0;
+  int loads=0;
+  for(uint64_t i=0;i<count;i++) {
+    const unsigned char *p=b+ph+i*ents;
+    if(update_le(p,4)!=1)continue;
+    uint64_t off=update_le(p+8,8),files=update_le(p+32,8),mem=update_le(p+40,8);
+    if(off>n||files>n-off||files>mem)return 0;
+    if(files)loads++;
+  }
+  return loads>0;
+}
+#endif

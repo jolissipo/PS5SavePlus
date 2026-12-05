@@ -76,13 +76,13 @@ jobs:
 
   ps5-sdk-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install PS5 SDK toolchain prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang lld unzip
+          sudo apt-get install -y --no-install-recommends clang lld unzip build-essential cmake pkg-config xz-utils bzip2 ca-certificates
       - name: Download official PS5 Payload SDK v0.50
         run: |
           curl --fail --location --retry 3 --silent --show-error \
@@ -102,6 +102,7 @@ jobs:
           echo 'Runtime dependencies:'
           readelf -d ps5saveplus.elf | grep NEEDED || true
           sha256sum "ps5saveplus_v${VERSION}.elf"
+          grep -aFq "PS5SAVEPLUS_RELEASE=v${VERSION}" ps5saveplus.elf
       - name: Upload development ELF for inspection
         uses: actions/upload-artifact@v4
         with:
@@ -140,7 +141,8 @@ jobs:
             echo "Alpha release $TAG already exists; refusing to replace its binary."
             exit 0
           fi
-          gh release create "$TAG" "$ELF" \
+          printf 'PS5SAVEPLUS-UPDATE-1\n%s\n%s\n%s\n' "$TAG" "$(wc -c < "$ELF" | tr -d ' ')" "$(sha256sum "$ELF" | cut -d ' ' -f 1)" > ps5saveplus-update.txt
+          gh release create "$TAG" "$ELF" ps5saveplus-update.txt \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "PS5Save+ $TAG" \
