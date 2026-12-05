@@ -11,19 +11,26 @@
 body{margin:0;min-height:100vh;background:#101622}
 .wrap{max-width:950px;margin:0 auto;padding:24px 18px 54px}
 header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:25px}
-.brand{display:flex;align-items:center;gap:12px}
+.brand{display:flex;align-items:center;gap:12px;min-width:0;max-width:100%}
+.brand>div:last-child{min-width:0}
+.brand-icon{flex:none}
 .brand-icon{display:grid;place-items:center;width:44px;height:44px;border:1px solid #607eaf;border-radius:13px;background:#1a2b46;color:#b8d5ff;font-size:21px;font-weight:bold}
 h1{font-size:26px;line-height:1.2;letter-spacing:-.5px;margin:0}
 .subtitle{margin:3px 0 0;color:#9caac2;font-size:13px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.update-control{position:relative;display:inline-flex;align-items:center}
+.version-control{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;max-width:100%}
 .update-button{display:grid;place-items:center;width:25px;height:25px;padding:3px;border:1px solid transparent;border-radius:6px;background:transparent;color:#a8bcd9;cursor:pointer}
 .update-button:hover{background:#243956;border-color:#55749d;color:#eef5ff}
 .update-button:focus-visible,.history-toggle:focus-visible{outline:2px solid #9cc3ff;outline-offset:2px}
 .update-button.busy svg{animation:update-spin 1.4s linear infinite}
 @keyframes update-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.update-button.busy svg{animation:none}}
-.update-feedback{position:absolute;z-index:5;top:calc(100% + 6px);right:0;width:250px;max-width:70vw;padding:10px 12px;border:1px solid #55749d;border-radius:8px;background:#1a293d;box-shadow:0 6px 20px #0005;font-size:12px;line-height:1.45;color:#dce7f8}
-.update-feedback.status-error{border-color:#ae6b61}
+.update-feedback{font-size:12px;line-height:1.5;color:#a8b5c9;min-width:0;overflow-wrap:anywhere}
+.update-feedback:not(:empty)::before{content:"·";margin-right:6px;color:#70839e}
+.update-feedback.status-good{color:#a4efc5}
+.update-feedback.status-error{color:#ffc0b8}
+.update-approve{font:inherit;font-size:12px;color:#a9c8f2;border:0;background:transparent;text-decoration:underline;text-underline-offset:3px;padding:4px 2px;cursor:pointer}
+.update-approve:hover{color:#eef5ff}
+.update-approve:focus-visible{outline:2px solid #9cc3ff;outline-offset:2px}
 .history-head{margin-bottom:8px}
 .history-toggle{border:0;background:transparent;padding:5px 0;color:#a9c8f2;font:13px Arial,Helvetica,sans-serif;cursor:pointer}
 .history-toggle:hover{text-decoration:underline}
@@ -33,7 +40,7 @@ h1{font-size:26px;line-height:1.2;letter-spacing:-.5px;margin:0}
 .history-label{font-size:14px;font-weight:600;line-height:1.4}
 .history-detail{display:block;color:#a9b6cb;font-size:12px;margin-top:3px;line-height:1.35}
 #history .history-date{flex:none;color:#a9b6cb;font-size:12px;text-align:right}
-@media(max-width:610px){.update-feedback{right:-20px;width:min(250px,70vw)}#history .history-date{font-size:11px}}
+@media(max-width:610px){#history .history-date{font-size:11px}}
 
 .pill{border:1px solid #54667e;border-radius:99px;padding:8px 13px;color:#e4eaf5;font-size:13px;background:#202b3c}
 .pill.ok{border-color:#438b72;color:#bcf1d9;background:#18352e}
@@ -97,7 +104,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 <div class="wrap">
 <header>
  <div class="brand"><div class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="25" height="25" fill="currentColor" focusable="false"><path d="M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z"/></svg></div>
- <div><h1>PS5Save+</h1><div class="subtitle">Automatic save backups · <span id="payloadVersion">Checking version…</span><span class="update-control"><button class="update-button" id="checkUpdate" type="button" aria-label="Check for updates" title="Check for updates"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.1 3A7.5 7.5 0 0 0 18.5 16"/></svg></button><span id="updateStatus" class="update-feedback" role="status" aria-live="polite" hidden></span></span></div></div></div>
+ <div><h1>PS5Save+</h1><div class="subtitle">Automatic save backups · <span class="version-control"><span id="payloadVersion">Checking version…</span><button class="update-button" id="checkUpdate" type="button" aria-label="Check for updates" title="Check for updates"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.1 3A7.5 7.5 0 0 0 18.5 16"/></svg></button></span><span id="updateStatus" class="update-feedback" role="status" aria-live="polite" aria-atomic="true"></span><button type="button" class="update-approve" id="installUpdate" hidden>Update now</button></div></div></div>
  <span id="overall" class="pill" role="status" aria-live="polite">Connecting…</span>
 </header>
 <nav aria-label="Dashboard sections">
@@ -227,36 +234,45 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
           button.getAttribute("data-tab")==="overview"?"true":"false");});
     }
   }
-  var updateManual=false,updatePosting=false,updateLastKey="",updateLastVersion="",updateLastState=0,updateTimer=0,statusSequence=0;
+  var updateManual=false,updatePosting=false,updateLastKey="",updateLastVersion="",updateTimer=0,statusSequence=0,updateAvailableTag="";
   function showUpdateFeedback(message,state,temporary){
     var el=byId("updateStatus");
     clearTimeout(updateTimer);
+    el.className="update-feedback"+(state===5?" status-error":state===4?" status-good":"");
     el.textContent=message;
-    el.className="update-feedback"+(state===5?" status-error":"");
-    el.hidden=false;
-    if(temporary)updateTimer=setTimeout(function(){el.hidden=true;},state===5?12000:7000);
+    if(temporary)updateTimer=setTimeout(function(){el.textContent="";},state===5?12000:7000);
   }
   function displayUpdate(x){
-    var state=Number(x.updateState)||0,version=x.version||"",button=byId("checkUpdate");
-    var busy=state===1||state===2||state===3;
-    var message=(x.updateTag?x.updateTag+" · ":"")+(x.updateMessage||"Update service unavailable.");
-    if(state===4)message="You're up to date.";
+    var state=Number(x.updateState)||0,version=x.version||"",button=byId("checkUpdate"),install=byId("installUpdate");
+    var busy=state===1||state===2||state===3||state===7;
+    var offered=state===6&&!!x.updateTag;
+    var message=x.updateMessage||"Update service unavailable.";
+    if(state===1)message="Checking for updates…";
+    else if(state===2)message="Waiting to install…";
+    else if(state===3)message="Installing update…";
+    else if(state===4)message="You're up to date.";
+    else if(offered)message=x.updateTag+" available";
+    else if(state===7)message="Downloading update…";
     button.disabled=updatePosting||busy;
-    button.className="update-button"+(state===1||state===3?" busy":"");
+    button.className="update-button"+(state===1||state===3||state===7?" busy":"");
     button.setAttribute("aria-busy",busy||updatePosting?"true":"false");
-    button.title="Check for updates — "+message;
+    button.title="Check for updates — "+(x.updateMessage||message);
     if(updatePosting)return;
+    updateAvailableTag=offered?x.updateTag:"";
+    install.hidden=!offered;
+    install.disabled=!offered;
+    if(offered)install.setAttribute("aria-label","Update to "+updateAvailableTag);
     var key=state+"|"+message;
-    if(updateLastVersion&&version&&version!==updateLastVersion){
-      showUpdateFeedback("Updated to "+version+".",4,true);
+    if(updateLastVersion&&version&&version!==updateLastVersion&&!offered&&!busy&&state!==5){
+      showUpdateFeedback("Now running "+version+".",4,true);
       updateManual=false;
     }else if(key!==updateLastKey||updateManual&&!busy){
-      if(updateManual||state===2||state===3||state===5){
-        showUpdateFeedback(message,state,!busy);
+      if(updateManual||offered||state===2||state===3||state===5||state===7){
+        showUpdateFeedback(message,state,!busy&&!offered);
       }
       if(!busy&&state!==0)updateManual=false;
     }
-    updateLastKey=key;updateLastVersion=version;updateLastState=state;
+    updateLastKey=key;updateLastVersion=version;
   }
   function frequency(seconds){
     if(!seconds||seconds<0)return "—";
@@ -708,21 +724,39 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   }
   byId("viewLogs").addEventListener("click",toggleLogs);
   byId("historyToggle").addEventListener("click",function(){historyExpanded=!historyExpanded;renderHistory();});
-  byId("checkUpdate").addEventListener("click",function(){
-    if(updatePosting||byId("checkUpdate").disabled)return;
+  function updateAction(path,tag,message){
+    if(updatePosting)return Promise.resolve();
     updatePosting=true;updateManual=true;statusSequence++;
     byId("checkUpdate").disabled=true;
     byId("checkUpdate").className="update-button busy";
-    showUpdateFeedback("Checking for updates…",1,false);
-    post("/api/update","").then(function(){
-      updatePosting=false;status();
+    byId("installUpdate").hidden=true;
+    byId("installUpdate").disabled=true;
+    showUpdateFeedback(message,1,false);
+    return post(path,tag).then(function(){
+      updatePosting=false;updateLastKey="";status();
     }).catch(function(e){
       updatePosting=false;updateManual=false;
+      updateLastKey="";
       showUpdateFeedback(e.message,5,true);
       byId("checkUpdate").disabled=false;
       byId("checkUpdate").className="update-button";
+      /* Preserve a valid offer if a repeated check was throttled. */
+      if(updateAvailableTag){
+        byId("installUpdate").hidden=false;
+        byId("installUpdate").disabled=false;
+      }
     });
-  });
+  }
+  function checkForUpdates(){
+    if(byId("checkUpdate").disabled)return;
+    return updateAction("/api/update","","Checking for updates…");
+  }
+  function installOfferedUpdate(){
+    if(!updateAvailableTag||byId("installUpdate").disabled)return;
+    return updateAction("/api/update/install",updateAvailableTag,"Preparing update…");
+  }
+  byId("checkUpdate").addEventListener("click",checkForUpdates);
+  byId("installUpdate").addEventListener("click",installOfferedUpdate);
   status();history();
   setInterval(status,3000);
   setInterval(history,60000);

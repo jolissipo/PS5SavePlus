@@ -31,6 +31,16 @@ int main(void) {
   elf[18]=3;assert(!update_elf_valid(elf,sizeof elf));elf[18]=62;
   elf[64+32]=9;assert(!update_elf_valid(elf,sizeof elf));
   elf[64+32]=8;assert(!update_elf_valid(elf,100));
+  assert(update_can_approve(UPDATE_AVAILABLE,&m,m.tag,strlen(m.tag)));
+  assert(!update_can_approve(UPDATE_CHECKING,&m,m.tag,strlen(m.tag)));
+  assert(!update_can_approve(UPDATE_DOWNLOADING,&m,m.tag,strlen(m.tag)));
+  assert(!update_can_approve(UPDATE_AVAILABLE,&m,"v0.1.11-alpha",13));
+  assert(!update_can_approve(UPDATE_AVAILABLE,&m,m.tag,strlen(m.tag)-1));
+  assert(!update_can_approve(UPDATE_AVAILABLE,&m,"",0));
+  for(int state=UPDATE_IDLE;state<=UPDATE_DOWNLOADING;state++)
+    assert(update_can_apply(state)==(state==UPDATE_READY));
+  assert(update_busy(UPDATE_DOWNLOADING)&&!update_busy(UPDATE_AVAILABLE));
   puts("PASS update release ordering, strict metadata, ELF architecture and bounds");
+  puts("PASS explicit version-bound approval and install state gate");
   return 0;
 }

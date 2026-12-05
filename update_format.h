@@ -10,6 +10,20 @@
 #define UPDATE_MAGIC "PS5SAVEPLUS-UPDATE-1\n"
 typedef struct { uint32_t major,minor,patch,alpha; int stable; } update_version_t;
 typedef struct { char tag[UPDATE_TAG_CAP]; size_t size; char sha256[65]; } update_manifest_t;
+/* Stable status values shared with the dashboard. Checking never enters
+ * READY: an explicit approval must precede downloading and applying. */
+enum { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_READY, UPDATE_APPLYING,
+       UPDATE_CURRENT, UPDATE_ERROR, UPDATE_AVAILABLE, UPDATE_DOWNLOADING };
+static inline int update_busy(int state) {
+  return state==UPDATE_CHECKING||state==UPDATE_DOWNLOADING||
+         state==UPDATE_READY||state==UPDATE_APPLYING;
+}
+static inline int update_can_approve(int state,const update_manifest_t *offer,
+                                    const char *tag,size_t len) {
+  return state==UPDATE_AVAILABLE && len>0 && len<UPDATE_TAG_CAP &&
+         strlen(offer->tag)==len && !memcmp(offer->tag,tag,len);
+}
+static inline int update_can_apply(int state) {return state==UPDATE_READY;}
 
 static inline int update_number(const char **p,uint32_t *out) {
   const char *s=*p;

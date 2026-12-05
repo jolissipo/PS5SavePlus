@@ -186,7 +186,7 @@ assert.equal(entries[4].label,"Backup completed");
 assert.match(html, /id="payloadVersion"[^]*?id="checkUpdate"/);
 assert.doesNotMatch(html,/<h2>Software updates<\/h2>/);
 assert.match(html,/historyExpanded\?25:5/);
-assert.match(html,/post\("\/api\/update",""\)/);
+assert.match(html,/updateAction\("\/api\/update","","Checking for updates…"/);
 console.log("PASS concise activity, legacy filtering, grouped failures and compact update button");
 
 vm.runInContext(extractFunction("frequency","status"),context);
@@ -247,4 +247,58 @@ vm.runInContext(html.slice(logStart,logEnd),context);
   await context.toggleLogs();
   assert.equal(logNodes.logs.hidden,true);
   console.log("PASS backup status wording, frequency and accessible log toggle with stale-response protection");
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
+/* Test the actual status/confirmation UI with fake HTTP and timers. */
+const uc={};vm.createContext(uc);
+const updateNodes={
+  checkUpdate:{disabled:false,setAttribute(k,v){this[k]=v;}},
+  installUpdate:{hidden:true,disabled:true,setAttribute(k,v){this[k]=v;}},
+  updateStatus:{textContent:"",className:""}
+};
+uc.byId=id=>updateNodes[id];
+let timerFn=null;
+uc.setTimeout=fn=>{timerFn=fn;return 1;};
+uc.clearTimeout=()=>{timerFn=null;};
+let calls=[];
+uc.post=(path,body)=>{calls.push({path,body});return Promise.resolve("OK");};
+uc.status=()=>{};
+const updateStart=html.indexOf("  var updateManual=");
+const updateEnd=html.indexOf("  function frequency(",updateStart);
+assert.ok(updateStart>=0&&updateEnd>updateStart);
+vm.runInContext(html.slice(updateStart,updateEnd)+
+  extractFunction("updateAction","checkForUpdates")+
+  extractFunction("checkForUpdates","installOfferedUpdate")+
+  html.slice(html.indexOf("  function installOfferedUpdate("),html.indexOf('  byId("checkUpdate").addEventListener("click",checkForUpdates)')),uc);
+const offer={version:"v0.1.7-alpha",updateState:6,updateTag:"v0.1.8-alpha",updateMessage:"A new version is available."};
+uc.displayUpdate(offer);
+assert.equal(updateNodes.updateStatus.textContent,"v0.1.8-alpha available");
+assert.equal(updateNodes.installUpdate.hidden,false);
+assert.equal(timerFn,null,"offer remains visible");
+assert.equal(calls.length,0,"displaying startup offer must not install");
+assert.equal(updateNodes.installUpdate["aria-label"],"Update to v0.1.8-alpha");
+(async()=>{
+  await uc.checkForUpdates();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].path,"/api/update");
+  assert.equal(calls[0].body,"");
+  uc.displayUpdate(offer);
+  assert.equal(calls.length,1,"checking does not approve");
+  await uc.installOfferedUpdate();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].path,"/api/update/install");
+  assert.equal(calls[1].body,"v0.1.8-alpha");
+  uc.displayUpdate({...offer,updateState:7});
+  assert.equal(updateNodes.installUpdate.hidden,true);
+  assert.equal(updateNodes.checkUpdate.disabled,true);
+  assert.equal(updateNodes.updateStatus.textContent,"Downloading update…");
+  uc.displayUpdate({...offer,updateState:4,updateTag:""});
+  assert.equal(updateNodes.updateStatus.textContent,"You're up to date.");
+  assert.equal(updateNodes.installUpdate.hidden,true);
+  assert.ok(timerFn);timerFn();
+  assert.equal(updateNodes.updateStatus.textContent,"");
+  assert.match(html,/role="status" aria-live="polite" aria-atomic="true"/);
+  assert.doesNotMatch(html,/\.update-feedback\{[^}]*position\s*:\s*absolute/);
+  assert.doesNotMatch(html,/\.update-feedback\{[^}]*box-shadow/);
+  console.log("PASS inline update feedback, startup offer, explicit version-bound confirmation");
 })().catch(error=>{console.error(error);process.exitCode=1;});

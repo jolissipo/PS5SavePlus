@@ -8,12 +8,12 @@ PS5Save+ builds on [PS5Save](https://github.com/heni0xyz/PS5Save). It retains th
 
 ## What it adds
 
-- **A web dashboard.** Check the latest backup, browse saved files and daily snapshots, view free space and read logs from the PS5 or any browser on the local network. Recent activity shows meaningful backups, snapshots and problems, with five events initially visible; repeated identical problems are grouped.
+- **A web dashboard.** See backup status, free space and backup frequency from the PS5 or any browser on your local network. Browse current backups and daily snapshots independently. Recent activity shows five meaningful events by default (expand to 25); repeated problems are grouped and no-change checks are omitted. Use **View logs / Close logs** for troubleshooting.
 - **Less intrusive notifications.** Meaningful progress, completion and error alerts, with console-language support and options to reduce interruptions during games.
-- **Multi-USB management.** Detect existing backups automatically, select a drive and transfer a complete backup to another USB. Transfers are checked byte-for-byte; interrupted transfers can reuse verified files instead of starting from zero.
+- **Multi-USB management.** Remember the selected backup installation by its persistent identity, not its mount path. Follow USB renumbering automatically, including after a reboot, and pause backups if the selected drive is absent. Select another drive in Settings to transfer a complete backup; transfers are verified byte-for-byte and interrupted transfers can reuse verified files.
 - **Settings without editing files.** Change backup options in the dashboard after entering a pairing code shown on the console. Each browser has its own temporary editing session.
 - **Rest-mode recovery.** The dashboard and backup service recover after the console wakes, provided the payload process remains active. Automatic idle standby is inhibited during file copies; explicit rest commands remain possible.
-- **Automatic updates.** On startup, and via the update icon beside the version, PS5Save+ checks the official GitHub release. A verified newer ELF is handed to the local loader between backup passes.
+- **Built-in update checks.** Automatically check GitHub when the payload starts, or use the refresh icon next to the running version. If a newer release is available, choose **Update now** to download and install it. Checks never install a new release without confirmation.
 - **One payload, one shortcut.** The ELF runs the backup service and dashboard and installs a PS5 home-screen shortcut if needed.
 
 Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies and optional emulator folders. Saves belonging to active games are deferred until they can be copied safely.
@@ -21,7 +21,7 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 ## Get started
 
 1. Connect a writable **exFAT USB drive** with enough space for your saves.
-2. Download **[PS5Save+ v0.1.6-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.6-alpha)** and load the ELF with a compatible PS5 payload loader.
+2. Download **[PS5Save+ v0.1.7-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.7-alpha)** and load the ELF with a compatible PS5 payload loader.
 3. Open the **PS5Save+** shortcut on the console, or visit `http://<PS5-IP>:8755/` from your local network.
 4. To change options, select **Settings → Unlock settings** and enter the six-digit code shown on the console.
 
@@ -29,9 +29,15 @@ Backups start automatically when the payload launches, then run at the configure
 
 ## Software updates
 
-Load v0.1.4-alpha (or later) once to enable the built-in updater. It checks the latest published release from this repository and verifies the version, SHA-256, ELF format and embedded release identity over authenticated HTTPS. The update check does not need a mounted USB. Network errors do not stop the backup service.
+From v0.1.7-alpha, the built-in updater checks this repository's latest published release automatically at startup. Click the refresh icon immediately beside the version to check again.
 
-The update is cached at `/user/data/ps5save/updates/` and launched through a compatible running local ELF loader on TCP port 9021, only between backup passes. The original autoloader ELF is not overwritten; it can hand off to the cached version on subsequent starts. If the replacement does not complete a successful pass, the previous bootstrap will not automatically retry that exact unconfirmed update. Use **update icon next to the version** to retry. Keep an older known-good ELF for manual recovery.
+- If you already have the latest version, a brief inline message confirms it.
+- If a new version is available, its version number and **Update now** appear beside the icon. You can ignore the offer and continue using your current version.
+- Only selecting **Update now** downloads and installs the offered version. HTTPS, SHA-256, ELF format and embedded release identity are verified before the local loader receives it. Installation waits until backup work is idle.
+
+Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified updates are cached at `/user/data/ps5save/updates/`; a compatible running local ELF loader on TCP port 9021 is required to launch them.
+
+**Existing autoload setups:** the updater does not overwrite your original autoloader ELF. Replace that file with v0.1.7-alpha or later once to adopt the confirmation-first policy on every boot. Older bootstrap ELFs can still install releases automatically, and booting an older ELF may require confirming the update again. Keep a known-good ELF for manual recovery.
 
 ## Your backups and settings
 
@@ -93,7 +99,7 @@ The complete file, including examples for other emulators, is available in [`bac
 
 ### Advanced editing
 
-**Settings → Advanced: edit backup.conf directly** opens the complete configuration file. This is intended mainly for custom emulator paths or settings not exposed in the standard controls.
+**Settings → Advanced settings · Edit backup.conf** opens the complete configuration file. This is intended mainly for custom emulator paths or settings not exposed in the standard controls.
 
 **Be careful:** **Save entire configuration** saves the whole edited file, not just one option. Preserve the existing settings and custom paths, use the correct `key=value` format for named options, and check paths before saving. Invalid settings or paths are rejected; after a successful save, the previous configuration is kept as `backup.conf.bak`. For ordinary changes, use the standard dashboard controls instead.
 
@@ -101,7 +107,7 @@ A transfer to another USB drive preserves the original data until the destinatio
 
 ## Important notes
 
-- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.6-alpha requires physical-console validation of the corrected USB I/O and new HTTPS/loader path. Other firmware versions have not been verified here.
+- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.7-alpha requires physical-console validation of the corrected USB I/O and new HTTPS/loader path. Other firmware versions have not been verified here.
 - **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5save/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
 - **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
 - **Access:** the dashboard uses HTTP on port **8755**. Keep it on a trusted local network; do not expose it to the internet.

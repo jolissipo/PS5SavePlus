@@ -26,7 +26,6 @@ __asm__(".section .rodata\n"
         ".previous\n");
 extern const unsigned char updater_ca_start[],updater_ca_end[];
 
-enum { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_READY, UPDATE_APPLYING, UPDATE_CURRENT, UPDATE_ERROR };
 static pthread_mutex_t update_mutex=PTHREAD_MUTEX_INITIALIZER;
 static int update_state=UPDATE_IDLE;
 static const char *update_message="Waiting for startup check.";
@@ -172,61 +171,71 @@ static int update_https(const char *url,unsigned char *data,size_t cap,size_t *s
   if(code!=CURLE_OK||status!=200||!b.used)return -1;
   *size=b.used;return 0;
 }
-static void update_queue(const update_manifest_t *m,int manual) {
-  update_manifest_t attempted;
-  if(!manual&&!update_read_meta(UPDATE_ATTEMPT,&attempted)&&update_same(m,&attempted)) {
-    update_report(UPDATE_ERROR,"Previous handoff was not confirmed. Check for updates to retry.");
-    return;
-  }
+/* Checking is deliberately metadata-only. Even a verified cached update
+ * is just an offer until the user approves that exact version. */
+static void update_offer(const update_manifest_t *m,const char *message) {
   pthread_mutex_lock(&update_mutex);
-  update_pending=*m;update_state=UPDATE_READY;
-  update_message="Verified update ready. Waiting for the backup service to be idle.";
+  update_pending=*m;update_state=UPDATE_AVAILABLE;update_message=message;
   pthread_mutex_unlock(&update_mutex);
 }
-static void *update_worker(void *arg) {
-  int manual=(int)(intptr_t)arg;
-  if(update_directory()) {update_report(UPDATE_ERROR,"Update storage is unavailable.");return NULL;}
-  update_manifest_t cached,remote;
-  int have_cache=update_cached(&cached);
+static void *update_check_worker(void *arg) {
+  (void)arg;
+  update_manifest_t remote;
   unsigned char manifest[UPDATE_MANIFEST_CAP];size_t n=0;
   if(update_https(UPDATE_LATEST,manifest,sizeof manifest-1,&n)||
      update_manifest_parse(manifest,n,&remote)) {
-    if(have_cache)update_queue(&cached,manual);
-    else update_report(UPDATE_ERROR,"Could not verify GitHub release. Check network and console date.");
+    update_manifest_t cached;
+    if(update_cached(&cached))
+      update_offer(&cached,"A verified cached update is available. GitHub could not be reached.");
+    else update_report(UPDATE_ERROR,"Could not check GitHub. Check the network and console date.");
     return NULL;
-  }
-  /* Prefer a verified cached release to an older latest pointer. */
-  if(have_cache&&!update_newer(remote.tag,cached.tag)) {
-    update_queue(&cached,manual);return NULL;
   }
   if(!update_newer(remote.tag,PS5SAVE_RELEASE)) {
     update_report(UPDATE_CURRENT,"No newer release available.");return NULL;
   }
-  char url[256];
-  int len=snprintf(url,sizeof url,UPDATE_REPO "/download/%s/ps5saveplus_%s.elf",
-                   remote.tag,remote.tag);
-  if(len<0||(size_t)len>=sizeof url) {
-    update_report(UPDATE_ERROR,"Invalid release asset name.");return NULL;
-  }
-  unsigned char *data=malloc(remote.size);
-  if(!data) {update_report(UPDATE_ERROR,"Not enough memory to verify the update.");return NULL;}
-  size_t got=0;
-  int ok=!update_https(url,data,remote.size,&got)&&update_payload_valid(&remote,data,got);
-  if(!ok) {
-    free(data);
-    if(have_cache)update_queue(&cached,manual);
-    else update_report(UPDATE_ERROR,"Update download or SHA-256/ELF verification failed.");
+  update_offer(&remote,"A new version is available.");
+  return NULL;
+}
+/* Only update_approve starts this worker. It downloads the exact manifest
+ * selected by the user, never a new version discovered mid-download. */
+static void *update_download_worker(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&update_mutex);
+  update_manifest_t approved=update_pending;
+  pthread_mutex_unlock(&update_mutex);
+  if(update_directory()) {update_report(UPDATE_ERROR,"Update storage is unavailable.");return NULL;}
+  update_manifest_t cached;
+  if(update_cached(&cached)&&update_same(&cached,&approved)) {
+    update_report(UPDATE_READY,"Verified update ready. Waiting for the backup service to be idle.");
     return NULL;
   }
-  ok=!update_write_atomic(UPDATE_CACHE,data,got)&&!update_write_atomic(UPDATE_META,manifest,n);
+  char url[256],manifest[UPDATE_MANIFEST_CAP];
+  int len=snprintf(url,sizeof url,UPDATE_REPO "/download/%s/ps5saveplus_%s.elf",
+                   approved.tag,approved.tag);
+  int n=snprintf(manifest,sizeof manifest,UPDATE_MAGIC "%s\n%zu\n%s\n",
+                 approved.tag,approved.size,approved.sha256);
+  if(len<0||(size_t)len>=sizeof url||n<=0||(size_t)n>=sizeof manifest) {
+    update_report(UPDATE_ERROR,"Invalid release metadata.");return NULL;
+  }
+  unsigned char *data=malloc(approved.size);
+  if(!data) {update_report(UPDATE_ERROR,"Not enough memory to verify the update.");return NULL;}
+  size_t got=0;
+  int ok=!update_https(url,data,approved.size,&got)&&update_payload_valid(&approved,data,got);
+  if(!ok) {
+    free(data);
+    update_report(UPDATE_ERROR,"Update download or SHA-256/ELF verification failed.");
+    return NULL;
+  }
+  ok=!update_write_atomic(UPDATE_CACHE,data,got)&&
+     !update_write_atomic(UPDATE_META,(const unsigned char *)manifest,(size_t)n);
   free(data);
   if(!ok) {update_report(UPDATE_ERROR,"Could not save verified update.");return NULL;}
-  update_queue(&remote,manual);return NULL;
+  update_report(UPDATE_READY,"Verified update ready. Waiting for the backup service to be idle.");
+  return NULL;
 }
-/* Returns 0 accepted/already checking, -1 if throttled or unable to start. */
 static int update_begin(int manual) {
   pthread_mutex_lock(&update_mutex);
-  if(update_state==UPDATE_CHECKING||update_state==UPDATE_READY||update_state==UPDATE_APPLYING) {
+  if(update_busy(update_state)) {
     pthread_mutex_unlock(&update_mutex);return 0;
   }
   time_t now=time(NULL);
@@ -237,9 +246,25 @@ static int update_begin(int manual) {
   update_message="Checking GitHub releases.";
   memset(&update_pending,0,sizeof update_pending);
   pthread_t t;
-  if(pthread_create(&t,NULL,update_worker,(void *)(intptr_t)manual)) {
-    update_state=UPDATE_ERROR;update_message="Could not start update worker.";
+  if(pthread_create(&t,NULL,update_check_worker,NULL)) {
+    update_state=UPDATE_ERROR;update_message="Could not start update check.";
     pthread_mutex_unlock(&update_mutex);return -1;
+  }
+  pthread_detach(t);pthread_mutex_unlock(&update_mutex);return 0;
+}
+/* The version in the POST body binds consent to the displayed offer.
+ * Reject outdated offers, duplicate approvals and requests during checks. */
+static int update_approve(const char *tag,size_t len) {
+  pthread_mutex_lock(&update_mutex);
+  if(!update_can_approve(update_state,&update_pending,tag,len)||
+     !update_newer(update_pending.tag,PS5SAVE_RELEASE)) {
+    pthread_mutex_unlock(&update_mutex);return -1;
+  }
+  update_state=UPDATE_DOWNLOADING;update_message="Downloading verified release.";
+  pthread_t t;
+  if(pthread_create(&t,NULL,update_download_worker,NULL)) {
+    update_state=UPDATE_ERROR;update_message="Could not start update download.";
+    pthread_mutex_unlock(&update_mutex);return -2;
   }
   pthread_detach(t);pthread_mutex_unlock(&update_mutex);return 0;
 }
@@ -247,9 +272,8 @@ static void update_start(void) {
   update_curl_ready=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
   (void)update_begin(0);
 }
-/* Old bootstrap ELFs must be able to launch the verified cached release on
- * later boots. Only clear a failed-handoff guard after the new code has
- * completed a real backup pass. */
+/* Clear the previous handoff marker after a successful backup pass.
+ * It is never an authorization to install a new version. */
 static void update_confirm_running(void) {
   update_manifest_t attempted;
   if(!update_read_meta(UPDATE_ATTEMPT,&attempted)&&!strcmp(attempted.tag,PS5SAVE_RELEASE))
@@ -294,7 +318,7 @@ static int update_send(const unsigned char *data,size_t size) {
  * Failure to send/start never proactively stops the old instance. */
 static int update_apply_if_ready(int lock) {
   pthread_mutex_lock(&update_mutex);
-  if(update_state!=UPDATE_READY) {pthread_mutex_unlock(&update_mutex);return 0;}
+  if(!update_can_apply(update_state)) {pthread_mutex_unlock(&update_mutex);return 0;}
   update_manifest_t m=update_pending;
   update_state=UPDATE_APPLYING;update_message="Handing verified ELF to local loader.";
   pthread_mutex_unlock(&update_mutex);

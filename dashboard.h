@@ -524,7 +524,7 @@ static void dashboard_request(int fd) {
   if(strcmp(method, "POST") ||
      (strcmp(path, "/api/pair") && strcmp(path, "/api/unlock") &&
       strcmp(path, "/api/session") && strcmp(path, "/api/config") &&
-      strcmp(path, "/api/update"))) {
+      strcmp(path, "/api/update") && strcmp(path, "/api/update/install"))) {
     dashboard_text(fd, 405, "Method not allowed");
     return;
   }
@@ -571,6 +571,15 @@ static void dashboard_request(int fd) {
     if(needed) dashboard_text(fd,400,"Update request must be empty.");
     else if(update_begin(1)) dashboard_text(fd,429,"Please retry after 10 seconds.");
     else dashboard_text(fd,200,"Update check requested.");
+#else
+    dashboard_text(fd,503,"Update service unavailable.");
+#endif
+  } else if(!strcmp(path,"/api/update/install")) {
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    int rc=update_approve(body,needed);
+    if(rc==-1) dashboard_text(fd,409,"This update offer is no longer available. Check again.");
+    else if(rc) dashboard_text(fd,503,"Could not start the update.");
+    else dashboard_text(fd,200,"Update confirmed.");
 #else
     dashboard_text(fd,503,"Update service unavailable.");
 #endif
