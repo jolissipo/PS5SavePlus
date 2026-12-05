@@ -94,7 +94,7 @@ static int dashboard_backup_running(void) {
 static void dashboard_history_append(const backup_stats_t *stats, int deferred,
                                      int snapshot, int errored) {
   if(!stats->copied && !stats->skipped && !stats->failed &&
-     !deferred && !snapshot && !errored) return;
+     !snapshot && !errored) return; /* Deferred-only checks are live status, not activity. */
   if(access(CONF_PATH, R_OK) || mkdir_p(DASHBOARD_DATA_DIR)) return;
   struct stat st;
   if(!stat(DASHBOARD_HISTORY, &st) && st.st_size >= DASHBOARD_HISTORY_MAX) {
@@ -108,8 +108,8 @@ static void dashboard_history_append(const backup_stats_t *stats, int deferred,
   char date[32] = "";
   if(gmtime_r(&t, &tm)) strftime(date, sizeof date, "%Y-%m-%d %H:%M UTC", &tm);
   const char *result = errored || stats->failed ? "error" :
-                       deferred ? "deferred" :
-                       stats->skipped || snapshot < 0 ? "partial" : "success";
+                       stats->skipped || snapshot < 0 ? "partial" :
+                       deferred ? "deferred" : "success";
   fprintf(f, "%s\t%s\t%llu\t%u\t%u\t%u\t%d\n",
           date, result, (unsigned long long)stats->bytes, stats->copied,
           stats->failed, stats->skipped, snapshot);
@@ -322,6 +322,31 @@ static void dashboard_serve_file(int fd, const char *path) {
 
 /* Return only the tail: large diagnostic logs must never block UI requests or
  * allocate memory proportional to the log file size. */
+/* Keep the existing raw TSV API, including rotated history. Read only a
+ * bounded tail of each file and ignore incomplete records during a write. */
+static size_t dashboard_read_history(const char *path,char *buf,size_t cap) {
+  FILE *f=fopen(path,"rb");if(!f)return 0;
+  if(fseek(f,0,SEEK_END)){fclose(f);return 0;}
+  long len=ftell(f);
+  if(len<=0){fclose(f);return 0;}
+  long start=len>(long)cap?len-(long)cap:0;
+  if(fseek(f,start,SEEK_SET)){fclose(f);return 0;}
+  size_t n=fread(buf,1,cap,f);
+  int failed=ferror(f);fclose(f);
+  if(failed)return 0;
+  size_t first=0;
+  if(start>0){while(first<n&&buf[first]!='\n')first++;if(first<n)first++;}
+  while(n>first&&buf[n-1]!='\n')n--;
+  n-=first;memmove(buf,buf+first,n);return n;
+}
+static void dashboard_serve_history(int fd) {
+  char *buf=malloc(2u*DASHBOARD_HISTORY_MAX);
+  if(!buf){dashboard_text(fd,503,"History unavailable");return;}
+  size_t n=dashboard_read_history(DASHBOARD_HISTORY_ROTATED,buf,DASHBOARD_HISTORY_MAX);
+  n+=dashboard_read_history(DASHBOARD_HISTORY,buf+n,DASHBOARD_HISTORY_MAX);
+  dashboard_respond(fd,200,"text/plain; charset=utf-8",buf,n);free(buf);
+}
+
 static void dashboard_serve_log_tail_file(int fd, const char *path) {
   FILE *f = fopen(path, "rb");
   if(!f) {
@@ -488,7 +513,7 @@ static void dashboard_request(int fd) {
     else if(!strcmp(path, "/api/summary")) browser_serve_summary(fd, query);
     else if(!strcmp(path, "/api/config")) dashboard_serve_file(fd, CONF_PATH);
     else if(!strcmp(path, "/api/config-version")) editor_serve_version(fd);
-    else if(!strcmp(path, "/api/history")) dashboard_serve_file(fd, DASHBOARD_HISTORY);
+    else if(!strcmp(path, "/api/history")) dashboard_serve_history(fd);
     else if(!strcmp(path, "/api/logs")) dashboard_serve_log_tail(fd);
     else dashboard_text(fd, 404, "Not found");
 #ifdef PS5SAVE_DYNAMIC_STORAGE

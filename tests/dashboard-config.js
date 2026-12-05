@@ -164,3 +164,27 @@ assert.match(html,/if\(sessionToken\)\{\s*text\("pairMessage","Editing already e
 assert.match(html,/post\("\/api\/session","",\{"X-PS5Save-Session":checked\}\)/);
 assert.match(html,/error\.status!==403/);
 console.log("PASS editing button state and browser-local token validation");
+
+vm.runInContext(extractFunction("size","date")+extractFunction("lines","line")+
+  extractFunction("activityEntries","activityDate"),context);
+const row=(kind,bytes,copied,failed,skipped,snapshot)=>["2026-12-05 18:16 UTC",kind,bytes,copied,failed,skipped,snapshot].join("\t");
+const entries=context.activityEntries([
+  row("success",123,2,0,0,0),row("deferred",0,0,0,0,0),
+  row("success",0,0,0,0,0),row("success",0,0,0,0,1),
+  row("error",0,0,1,0,0),row("error",0,0,1,0,0),
+  row("partial",100,1,0,1,0),row("deferred",100,1,0,0,0),
+  "bad input"
+].join("\n"));
+assert.equal(entries.length,5);
+assert.equal(entries[0].label,"Backup completed");
+assert.match(entries[0].detail,/waiting for the game/);
+assert.equal(entries[1].label,"Backup partially completed");
+assert.equal(entries[2].label,"Backup needs attention");
+assert.equal(entries[2].count,2);
+assert.equal(entries[3].label,"Daily snapshot created");
+assert.equal(entries[4].label,"Backup completed");
+assert.match(html, /id="payloadVersion"[^]*?id="checkUpdate"/);
+assert.doesNotMatch(html,/<h2>Software updates<\/h2>/);
+assert.match(html,/historyExpanded\?25:5/);
+assert.match(html,/post\("\/api\/update",""\)/);
+console.log("PASS concise activity, legacy filtering, grouped failures and compact update button");

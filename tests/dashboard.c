@@ -473,12 +473,22 @@ int main(void) {
 
   struct stat st;
   assert(!stat(DASHBOARD_HISTORY, &st) && st.st_size > 0);
+  off_t meaningful_size=st.st_size;
+  backup_stats_t empty={0};
+  for(int i=0;i<20;i++)dashboard_history_append(&empty,1,0,0);
+  dashboard_history_append(&empty,0,0,0);
+  assert(!stat(DASHBOARD_HISTORY,&st)&&st.st_size==meaningful_size);
+  dashboard_history_append(&empty,1,1,0);
+  assert(!stat(DASHBOARD_HISTORY,&st)&&st.st_size>meaningful_size);
+  write_file(DASHBOARD_HISTORY_ROTATED,"2026-11-21 10:00 UTC\tsuccess\t123\t1\t0\t0\t0\n");
   make_request("GET / HTTP/1.1\r\nHost: localhost:8755\r\n\r\n",
                "PS5Save+");
   make_request("GET /api/status HTTP/1.1\r\nHost: localhost:8755\r\n\r\n",
                "\"copied\":2");
   make_request("GET /api/history HTTP/1.1\r\nHost: localhost:8755\r\n\r\n",
                "\tsuccess\t12000\t2\t0\t0\t1");
+  make_request("GET /api/history HTTP/1.1\r\nHost: localhost:8755\r\n\r\n",
+               "\tsuccess\t123\t1\t0\t0\t0");
   make_request("GET /api/snapshots HTTP/1.1\r\nHost: localhost:8755\r\n\r\n",
                "2026-11-22");
   make_request("GET /api/backups HTTP/1.1\r\nHost: localhost:8755\r\n\r\n",
