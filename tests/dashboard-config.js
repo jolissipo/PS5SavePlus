@@ -319,7 +319,11 @@ assert.equal(context.backupPresentation({...healthy,importState:3}).label,"Impor
 console.log("PASS paused backup, explicit import and manual offers independent of automatic install preference");
 
 assert.match(html, /#overall::before\{[^}]*background:currentColor/);
-assert.match(html, /id="backupSettings"[^]*?<input type="checkbox" id="backupToggle" disabled>Pause backups/);
+assert.match(html, /id="backupSettings"[^]*?<input type="checkbox" id="backupToggle" disabled>Pause automatic backups/);
+assert.match(html, /id="backupSettings"><h2>Preferences<\/h2>/);
+assert.doesNotMatch(html, /<h2>Backup settings<\/h2>/);
+assert.match(html, /restoring saves, managing backup files manually or troubleshooting/);
+assert.match(html, /restarting the PS5 does not resume them/);
 assert.doesNotMatch(html, /id="backupServiceSettings"|Enable automatic backups/);
 assert.match(html, /pause\.checked=!!x\.backupsPaused/);
 assert.match(html, /"backups="\+\(this\.checked\?"0":"1"\)/);

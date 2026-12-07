@@ -29,7 +29,7 @@ Backups start automatically when the payload launches, then run at the configure
 
 ## PS5Save+ updates
 
-**Settings → PS5Save+ updates** controls optional automatic installation of newer payload releases at startup. Checks at startup and manual checks remain available regardless of this setting. Manual checks always require explicit approval; cached offline offers also require approval. Automatic installation defaults to off, including on migration from alpha versions. This never updates PS5 system software. Under **Backup settings**, **Pause backups** suspends backup passes until manually resumed, after any current pass completes, without stopping the Dashboard. Both preferences are stored internally and require the existing pairing code to change.
+**Settings → PS5Save+ updates** controls optional automatic installation of newer payload releases at startup. Checks at startup and manual checks remain available regardless of this setting. Manual checks always require explicit approval; cached offline offers also require approval. Automatic installation defaults to off, including on migration from alpha versions. This never updates PS5 system software. Under **Preferences**, **Pause automatic backups** is intended for save restoration, manual backup maintenance and troubleshooting. Any current backup finishes safely. Backups remain paused across PS5 restarts until the option is turned off; the Dashboard stays available. Both preferences are stored internally and require the existing pairing code to change.
 
 From v0.1.7-alpha, the built-in updater checks this repository's latest published release automatically at startup. Click the refresh icon immediately beside the version to check again.
 
