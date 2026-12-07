@@ -66,6 +66,7 @@ static dashboard_state_t dashboard_state;
 static volatile sig_atomic_t dashboard_resume_requested;
 static volatile sig_atomic_t backup_resume_requested;
 static atomic_uint dashboard_listener_restores;
+static atomic_int dashboard_listener_ready;
 static void dashboard_on_continue(int signal_number) {
   (void)signal_number;
   dashboard_resume_requested = 1;
@@ -662,6 +663,7 @@ static void *dashboard_worker(void *arg) {
         sleep(2);
         continue;
       }
+      atomic_store(&dashboard_listener_ready,1);
       atomic_fetch_add(&dashboard_listener_restores, 1);
       logq("PS5Save+ dashboard: HTTP listener restored on port %d.", DASHBOARD_PORT);
     }
@@ -714,7 +716,10 @@ static void dashboard_start(void) {
     return;
   }
   pthread_detach(thread);
-  if(fd >= 0) logq("PS5Save+ dashboard listening on TCP %d (read-only)", DASHBOARD_PORT);
+  if(fd >= 0) {
+    atomic_store(&dashboard_listener_ready,1);
+    logq("PS5Save+ dashboard listening on TCP %d (read-only)", DASHBOARD_PORT);
+  }
 }
 
 #endif /* !BACKUP_HOST_TEST */

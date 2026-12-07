@@ -3173,6 +3173,7 @@ static int wait_until(double due, int *lock) {
       backup_resume_requested = 0;
       if(restore_instance_lock(lock)) return 3;
     }
+    if(atomic_load(&dashboard_listener_ready))update_confirm_running();
     if(update_apply_if_ready(*lock)) return 1;
     if(atomic_load(&backups_paused))usb_migrate_pending();
     int storage_state=storage_refresh_service();
@@ -3260,6 +3261,7 @@ main(void) {
 
 #ifndef BACKUP_HOST_TEST
   update_load_controls();
+  if(update_bootstrap(lock))return EXIT_SUCCESS;
 #endif
   if(!(g_buf = malloc(COPY_BUF_SZ))) {
     notification_config_on_startup_error();
@@ -3273,6 +3275,7 @@ main(void) {
   if(ps5save_launcher_install() != 0)
     logq("WARNING: Home-screen launcher installation failed; backup service continues.");
   dashboard_start();
+  if(atomic_load(&dashboard_listener_ready))update_confirm_running();
   backup_power_guard_start();
   update_start();
 #else
@@ -3291,7 +3294,7 @@ main(void) {
 #endif
   }
 #ifndef BACKUP_HOST_TEST
-  if(result >= 0) {update_confirm_running();usb_migrate_pending();}
+  if(result >= 0) {usb_migrate_pending();}
 #endif
   /* An initial successful pass is the only time we confirm startup. */
   if(g_last_cycle_unchanged)
@@ -3352,7 +3355,6 @@ main(void) {
 #endif
 
 #ifndef BACKUP_HOST_TEST
-    update_confirm_running();
     usb_migrate_pending();
 #endif
     if(missing >= MISSING_TRIES) {

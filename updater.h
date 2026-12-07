@@ -10,8 +10,10 @@
 #define UPDATE_REPO "https://github.com/jolissipo/PS5SavePlus/releases"
 #define UPDATE_LATEST UPDATE_REPO "/latest/download/ps5saveplus-update.txt"
 #define UPDATE_DIR PS5SAVEPLUS_DATA_DIR "/updates"
-#define UPDATE_CACHE UPDATE_DIR "/ps5saveplus.elf"
-#define UPDATE_META UPDATE_DIR "/manifest.txt"
+#define UPDATE_META UPDATE_DIR "/candidate.txt"
+#define UPDATE_INSTALLED UPDATE_DIR "/installed.txt"
+#define UPDATE_PREVIOUS UPDATE_DIR "/previous.txt"
+#define UPDATE_FAILED UPDATE_DIR "/failed.txt"
 #define UPDATE_ATTEMPT UPDATE_DIR "/attempt.txt"
 #define UPDATE_ID_PREFIX "PS5SAVEPLUS_RELEASE="
 static const char update_identity[] __attribute__((used)) = UPDATE_ID_PREFIX PS5SAVE_RELEASE;
@@ -169,8 +171,22 @@ static int update_payload_valid(const update_manifest_t *m,const unsigned char *
     if(data[i]=='P'&&!memcmp(data+i,identity,(size_t)len+1))return 1;
   return 0;
 }
+static int update_payload_path(const update_manifest_t *m,char path[PATH_MAX]) {
+  update_version_t v;
+  if(update_version(m->tag,&v))return -1;
+  int n=snprintf(path,PATH_MAX,UPDATE_DIR "/ps5saveplus_%s.elf",m->tag);
+  return n<0||n>=PATH_MAX?-1:0;
+}
+static int update_write_manifest(const char *path,const update_manifest_t *m) {
+  char data[UPDATE_MANIFEST_CAP];
+  int n=snprintf(data,sizeof data,UPDATE_MAGIC "%s\n%zu\n%s\n",m->tag,m->size,m->sha256);
+  if(n<=0||(size_t)n>=sizeof data)return -1;
+  return update_write_atomic(path,(const unsigned char *)data,(size_t)n);
+}
 static unsigned char *update_read_payload(const update_manifest_t *m) {
-  size_t n;unsigned char *b=update_read(UPDATE_CACHE,m->size,&n);
+  char path[PATH_MAX];
+  if(update_payload_path(m,path))return NULL;
+  size_t n;unsigned char *b=update_read(path,m->size,&n);
   if(b&&!update_payload_valid(m,b,n)){free(b);b=NULL;}
   return b;
 }
@@ -276,7 +292,8 @@ static void *update_download_worker(void *arg) {
     update_report(UPDATE_ERROR,"Update download or SHA-256/ELF verification failed.");
     return NULL;
   }
-  ok=!update_write_atomic(UPDATE_CACHE,data,got)&&
+  char path[PATH_MAX];
+  ok=!update_payload_path(&approved,path)&&!update_write_atomic(path,data,got)&&
      !update_write_atomic(UPDATE_META,(const unsigned char *)manifest,(size_t)n);
   free(data);
   if(!ok) {update_report(UPDATE_ERROR,"Could not save verified update.");return NULL;}
@@ -326,12 +343,24 @@ static void update_start(void) {
   if(atomic_load(&updates_enabled))(void)update_begin(0);
   else update_report(UPDATE_DISABLED,"Software updates disabled.");
 }
-/* Clear the previous handoff marker after a successful backup pass.
- * It is never an authorization to install a new version. */
+/* Installation is confirmed by the new process after acquiring the
+ * exclusive lock and opening its dashboard. No USB or successful backup is
+ * required. Candidate files are never a boot authorization by themselves. */
 static void update_confirm_running(void) {
-  update_manifest_t attempted;
-  if(!update_read_meta(UPDATE_ATTEMPT,&attempted)&&!strcmp(attempted.tag,PS5SAVE_RELEASE))
-    (void)unlink(UPDATE_ATTEMPT);
+  update_manifest_t attempted,installed,failed;
+  if(update_read_meta(UPDATE_ATTEMPT,&attempted)||strcmp(attempted.tag,PS5SAVE_RELEASE))return;
+  unsigned char *payload=update_read_payload(&attempted);
+  if(!payload)return;
+  free(payload);
+  if(!update_read_meta(UPDATE_INSTALLED,&installed)&&
+     !update_same(&installed,&attempted)&&update_newer(attempted.tag,installed.tag)) {
+    if(update_write_manifest(UPDATE_PREVIOUS,&installed))return;
+  }
+  if(update_write_manifest(UPDATE_INSTALLED,&attempted))return;
+  if(!update_read_meta(UPDATE_FAILED,&failed)&&update_same(&failed,&attempted))
+    (void)unlink(UPDATE_FAILED);
+  (void)unlink(UPDATE_ATTEMPT);
+  sync();
 }
 static double update_clock(void) {
   struct timespec ts;if(clock_gettime(CLOCK_MONOTONIC,&ts))return 0;
@@ -367,25 +396,17 @@ static int update_send(const unsigned char *data,size_t size) {
   rc=sent==size?shutdown(fd,SHUT_WR):-1;
   close(fd);return rc;
 }
-/* Called exclusively between backup passes and migrations. If a valid new
- * process requests the existing instance lock, the old main loop exits.
- * Failure to send/start never proactively stops the old instance. */
-static int update_apply_if_ready(int lock) {
-  pthread_mutex_lock(&update_mutex);
-  if(!update_can_apply(update_state)) {pthread_mutex_unlock(&update_mutex);return 0;}
-  update_manifest_t m=update_pending;
-  update_state=UPDATE_APPLYING;update_message="Handing verified ELF to local loader.";
-  pthread_mutex_unlock(&update_mutex);
-  unsigned char *data=update_read_payload(&m);
+/* Called before services start or between backup passes. The old process
+ * remains active if the local loader cannot transfer the new ELF. */
+static int update_handoff(int lock,const update_manifest_t *m) {
+  unsigned char *data=update_read_payload(m);
   if(!data) {update_report(UPDATE_ERROR,"Cached update no longer passes verification.");return 0;}
-  char attempt[UPDATE_MANIFEST_CAP];
-  int n=snprintf(attempt,sizeof attempt,UPDATE_MAGIC "%s\n%zu\n%s\n",m.tag,m.size,m.sha256);
-  if(n<=0||(size_t)n>=sizeof attempt||
-     update_write_atomic(UPDATE_ATTEMPT,(const unsigned char *)attempt,(size_t)n)) {
+  if(update_write_manifest(UPDATE_ATTEMPT,m)) {
     free(data);update_report(UPDATE_ERROR,"Could not record safe update handoff.");return 0;
   }
-  int sent=update_send(data,m.size);free(data);
+  int sent=update_send(data,m->size);free(data);
   if(sent) {
+    (void)unlink(UPDATE_ATTEMPT);
     update_report(UPDATE_ERROR,"Local ELF loader (TCP 9021) unavailable or transfer failed. Current payload kept running.");
     return 0;
   }
@@ -402,5 +423,38 @@ static int update_apply_if_ready(int lock) {
   }
   update_report(UPDATE_ERROR,"ELF sent but new instance not confirmed. Current payload kept running.");
   return 0;
+}
+
+/* On boot, consider only a previously confirmed installation. A persisted
+ * unconfirmed handoff quarantines the failing version; try the previous
+ * confirmed version if it is newer than this bootstrap, otherwise start
+ * this bootstrap. This does not fetch or approve new releases. */
+static int update_bootstrap(int lock) {
+  update_manifest_t installed,attempt,failed;
+  if(update_read_meta(UPDATE_INSTALLED,&installed)||
+     !update_newer(installed.tag,PS5SAVE_RELEASE))return 0;
+  if(!update_read_meta(UPDATE_ATTEMPT,&attempt)&&update_same(&attempt,&installed)) {
+    if(update_write_manifest(UPDATE_FAILED,&installed))return 0;
+    (void)unlink(UPDATE_ATTEMPT);
+  }
+  if(!update_read_meta(UPDATE_FAILED,&failed)&&update_same(&failed,&installed)) {
+    if(update_read_meta(UPDATE_PREVIOUS,&installed)||
+       !update_newer(installed.tag,PS5SAVE_RELEASE)||
+       update_same(&installed,&failed))return 0;
+  }
+  if(update_handoff(lock,&installed))return 1;
+  logq("WARNING: Confirmed local PS5SavePlus version could not start; using bootstrap.");
+  return 0;
+}
+
+static int update_apply_if_ready(int lock) {
+  pthread_mutex_lock(&update_mutex);
+  if(!atomic_load(&updates_enabled)||!update_can_apply(update_state)) {
+    pthread_mutex_unlock(&update_mutex);return 0;
+  }
+  update_manifest_t m=update_pending;
+  update_state=UPDATE_APPLYING;update_message="Handing verified ELF to local loader.";
+  pthread_mutex_unlock(&update_mutex);
+  return update_handoff(lock,&m);
 }
 #endif

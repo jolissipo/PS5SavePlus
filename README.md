@@ -39,7 +39,7 @@ From v0.1.7-alpha, the built-in updater checks this repository's latest publishe
 
 Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified updates are cached at `/user/data/ps5saveplus/updates/`; a compatible running local ELF loader on TCP port 9021 is required to launch them.
 
-**Existing autoload setups:** the updater does not overwrite your original autoloader ELF. Replace that file with v0.1.7-alpha or later once to adopt the confirmation-first policy on every boot. Older bootstrap ELFs can still install releases automatically, and booting an older ELF may require confirming the update again. Keep a known-good ELF for manual recovery.
+**Existing manual autoload setups:** replace the original ELF with v0.1.8-alpha once. From that version, the bootstrap checks the confirmed local installation before starting the Dashboard or backups; this works offline and even with software updates disabled. A failed transfer leaves the bootstrap running. If a handed-off process never confirms startup, the next boot avoids that version and can use a previous confirmed local release. The original autoload file remains untouched. Keep a known-good ELF for manual recovery. Older bootstrap ELFs cannot be corrected retroactively.
 
 ## Your backups and settings
 
