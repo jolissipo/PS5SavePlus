@@ -154,7 +154,7 @@ static char storage_installer_log[PATH_MAX] = "/mnt/usb0/ps5save-plus/launcher-i
 #define HOME_ROOT     "/user/home"
 #endif
 #ifndef TMP_DIR
-#define TMP_DIR       "/data/save_files"
+#define TMP_DIR       "/data/ps5saveplus-tmp"
 #endif
 #ifndef PFS_ROOT
 #define PFS_ROOT      "/mnt/pfs"
@@ -206,11 +206,13 @@ int sceNotificationSend(int user_id, bool is_logged, const char *payload);
 #define NOTIFICATION_USER_ID 0xfe /* same local/broadcast user as SMP */
 #define NOTIFICATION_JSON_SIZE 16384
 
+#define PS5SAVEPLUS_DATA_DIR "/user/data/ps5saveplus"
+#define PS5SAVEPLUS_LEGACY_DATA_DIR "/user/data/ps5save"
 #ifndef NOTIFICATION_ICON_DIR
-#define NOTIFICATION_ICON_DIR "/user/data/ps5save"
+#define NOTIFICATION_ICON_DIR PS5SAVEPLUS_DATA_DIR
 #endif
-#define PS5SAVE_RELEASE "v0.1.7-alpha"
-#define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification-v4.png"
+#define PS5SAVE_RELEASE "v0.1.8-alpha"
+#define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification.png"
 
 static const char PS5SAVE_VERSION[] = PS5SAVE_RELEASE;
 
@@ -908,66 +910,51 @@ static int storage_default_config(void) {
   return 1;
 }
 
-static int storage_move_legacy(const char *legacy, const char *destination,
-                               int expect_dir) {
-  struct stat old_st, new_st;
-  if(lstat(legacy, &old_st)) return errno == ENOENT ? 0 : -1;
-  if((expect_dir && !S_ISDIR(old_st.st_mode)) ||
-     (!expect_dir && !S_ISREG(old_st.st_mode))) {
-    logq("Legacy storage path is not the expected type: %s", legacy);
-    return -1;
-  }
-  if(!lstat(destination, &new_st)) {
-    /* A conflicting backup directory must never be erased or merged
-     * automatically. Stop the migration and preserve both trees. */
-    if(expect_dir) {
-      logq("WARNING: Storage migration conflict; both directories exist: %s and %s",
-           legacy, destination);
-      return -1;
-    }
-    /* Both configs exist: the new one takes precedence, the legacy original
-     * is left untouched for manual recovery. */
-    logq("Retaining pre-existing legacy config; new config takes precedence.");
-    return 0;
-  }
-  if(errno != ENOENT || rename(legacy, destination)) {
-    logq("ERROR: Could not move legacy storage %s to %s: %s",
-         legacy, destination, strerror(errno));
-    return -1;
-  }
-  logq("Migrated legacy storage %s to %s", legacy, destination);
-  return 1;
-}
+#include "legacy_import.h"
 
-/* Called before the web server and before the first backup pass. Migrates
- * all three old paths on the same USB filesystem through rename(), avoiding
- * gigabytes of recopy or destructive deletion.
- *
- * Migration is restartable after interruption. A conflict halts startup,
- * instead of silently switching to a fresh, empty set of backups.
- */
+/* A fresh installation can import the upstream backup tree. Once a Plus
+ * directory exists it is authoritative; root-level upstream data is not a
+ * conflict and must never be merged or altered by a later startup. */
 static int storage_prepare(void) {
   struct stat st;
   if(lstat(USB_ROOT, &st) || !S_ISDIR(st.st_mode)) {
     logq("WARNING: USB storage is unavailable: %s", USB_ROOT);
     return -1;
   }
-  if(mkdir_p(STORAGE_ROOT)) {
-    logq("ERROR: Could not create PS5Save+ directory: %s", STORAGE_ROOT);
-    return -1;
-  }
-  if(lstat(STORAGE_ROOT, &st) || !S_ISDIR(st.st_mode)) return -1;
-
-  if(storage_move_legacy(LEGACY_BACKUP_ROOT, BACKUP_ROOT, 1) < 0 ||
-     storage_move_legacy(LEGACY_DAILY_ROOT, DAILY_ROOT, 1) < 0 ||
-     storage_move_legacy(LEGACY_CONF_PATH, CONF_PATH, 0) < 0 ||
-#ifdef PS5SAVE_DYNAMIC_STORAGE
-     storage_move_legacy(LEGACY_CONF_BAK, storage_conf_bak, 0) < 0)
+  if(lstat(STORAGE_ROOT,&st)) {
+    if(errno!=ENOENT)return -1;
+    int imported=0;
+#ifndef BACKUP_HOST_TEST
+    int found=legacy_probe();
+    if(found<0)return -1;
+    if(found) {
+      int choice=legacy_get_choice();
+      if(choice<0)return -1;
+      if(!choice)return 1;
+      if(choice==1) {
+        atomic_store(&storage_migrating,1);
+        imported=legacy_import();
+        atomic_store(&storage_migrating,0);
+        if(imported<0) {
+          atomic_store(&legacy_import_state,4);
+          logq("WARNING: Original PS5Save import incomplete; original files preserved.");
+          return 1;
+        }
+      }
+    }
 #else
-     storage_move_legacy(LEGACY_CONF_BAK, CONF_PATH ".bak", 0) < 0)
+    imported=legacy_import();
+    if(imported<0)return -1;
 #endif
-    return -1;
-  return storage_default_config() < 0 ? -1 : 0;
+    if(imported>0)logq("Imported PS5Save backups and settings; original files preserved.");
+    if(mkdir_p(STORAGE_ROOT))return -1;
+  }
+  if(lstat(STORAGE_ROOT,&st)||!S_ISDIR(st.st_mode))return -1;
+  int prepared=storage_default_config()<0?-1:0;
+#ifndef BACKUP_HOST_TEST
+  if(!prepared)legacy_clear_offer();
+#endif
+  return prepared;
 }
 
 #ifndef BACKUP_HOST_TEST
@@ -981,6 +968,10 @@ static int storage_refresh_service(void) {
   int rc=storage_refresh_binding();
   if(rc>=0 && (!storage_active_id[0] || rc>0)) {
     int prepare=storage_prepare();
+    if(prepare==1) {
+      pthread_mutex_unlock(&storage_change_lock);
+      return -1; /* keep the held mount for the pending import decision */
+    }
     int mark=prepare?0:storage_mark_active();
     if(prepare||mark) {
       storage_diagnostic(prepare?STORAGE_PREPARE_FAILED:STORAGE_ID_WRITE_FAILED,errno);
@@ -989,6 +980,7 @@ static int storage_refresh_service(void) {
     }
   }
   if(rc<0) {
+    legacy_clear_offer();
     if(available!=0) {
       logq("WARNING: %s (errno %d). Backups paused.",storage_diagnostic_text(),atomic_load(&storage_status_errno));
       if(storage_pending_pin.fd>=0) {
@@ -2934,7 +2926,8 @@ run_cycle(int pending_only) {
 #ifndef BACKUP_HOST_TEST
   /* Prevent a detached USB mountpoint from ever becoming an internal-disk
    * backup destination if a stale config happens to exist beneath it. */
-  if(!storage_active_online()) return -3;
+  if(!storage_active_online() || atomic_load(&backups_paused) ||
+     atomic_load(&legacy_import_state)) return -3;
 #endif
 
 #ifndef BACKUP_HOST_TEST
@@ -3180,7 +3173,9 @@ static int wait_until(double due, int *lock) {
       backup_resume_requested = 0;
       if(restore_instance_lock(lock)) return 3;
     }
+    if(atomic_load(&dashboard_listener_ready))update_confirm_running();
     if(update_apply_if_ready(*lock)) return 1;
+    if(atomic_load(&backups_paused))usb_migrate_pending();
     int storage_state=storage_refresh_service();
     if(storage_state>0) return 0;
     /* Detect invalidated lock sockets even without a resume signal. */
@@ -3264,6 +3259,10 @@ main(void) {
     return EXIT_FAILURE;
   }
 
+#ifndef BACKUP_HOST_TEST
+  update_load_controls();
+  if(update_bootstrap(lock))return EXIT_SUCCESS;
+#endif
   if(!(g_buf = malloc(COPY_BUF_SZ))) {
     notification_config_on_startup_error();
     notify_problem(NOTICE_ERROR, "startup-memory", NULL, "Backup could not start: not enough memory.");
@@ -3276,6 +3275,7 @@ main(void) {
   if(ps5save_launcher_install() != 0)
     logq("WARNING: Home-screen launcher installation failed; backup service continues.");
   dashboard_start();
+  if(atomic_load(&dashboard_listener_ready))update_confirm_running();
   backup_power_guard_start();
   update_start();
 #else
@@ -3294,7 +3294,7 @@ main(void) {
 #endif
   }
 #ifndef BACKUP_HOST_TEST
-  if(result >= 0) {update_confirm_running();usb_migrate_pending();}
+  if(result >= 0) {usb_migrate_pending();}
 #endif
   /* An initial successful pass is the only time we confirm startup. */
   if(g_last_cycle_unchanged)
@@ -3355,7 +3355,6 @@ main(void) {
 #endif
 
 #ifndef BACKUP_HOST_TEST
-    update_confirm_running();
     usb_migrate_pending();
 #endif
     if(missing >= MISSING_TRIES) {

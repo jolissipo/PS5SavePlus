@@ -642,13 +642,18 @@ test_layout(void) {
   assert(fwrite(&sig, sizeof sig, 1, idx) == 1);
   assert(!fclose(idx));
 
+  assert(!setenv("TEST_USB_FREE","1",1));
+  assert(storage_prepare()<0);
+  assert(access(STORAGE_ROOT,F_OK)!=0);
+  expect_file(LEGACY_BACKUP_ROOT "/example.dat", "old backup");
+  assert(!unsetenv("TEST_USB_FREE"));
   assert(!storage_prepare());
   assert(storage_debug_count == 1);
-  assert(access(LEGACY_CONF_PATH, F_OK) != 0);
-  assert(access(LEGACY_CONF_BAK, F_OK) != 0);
+  assert(access(LEGACY_CONF_PATH, F_OK) == 0);
+  assert(access(LEGACY_CONF_BAK, F_OK) == 0);
   expect_file(CONF_PATH ".bak", "previous configuration");
-  assert(access(LEGACY_BACKUP_ROOT, F_OK) != 0);
-  assert(access(LEGACY_DAILY_ROOT, F_OK) != 0);
+  assert(access(LEGACY_BACKUP_ROOT, F_OK) == 0);
+  assert(access(LEGACY_DAILY_ROOT, F_OK) == 0);
   expect_file(CONF_PATH, "backup_interval_seconds=300\n");
   expect_file(BACKUP_ROOT "/example.dat", "old backup");
   expect_file(DAILY_ROOT "/2026-11-22/example.dat", "snapshot");
@@ -668,8 +673,9 @@ test_layout(void) {
   /* Ambiguous legacy and new data must not be merged automatically. */
   assert(!mkdir_p(LEGACY_BACKUP_ROOT));
   write_text(LEGACY_BACKUP_ROOT "/conflict.dat", "important legacy");
-  assert(storage_prepare() < 0);
+  assert(!storage_prepare());
   expect_file(LEGACY_BACKUP_ROOT "/conflict.dat", "important legacy");
+  assert(access(BACKUP_ROOT "/conflict.dat", F_OK) != 0);
   expect_file(BACKUP_ROOT "/example.dat", "old backup");
 }
 

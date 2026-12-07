@@ -9,10 +9,13 @@
 
 #define UPDATE_REPO "https://github.com/jolissipo/PS5SavePlus/releases"
 #define UPDATE_LATEST UPDATE_REPO "/latest/download/ps5saveplus-update.txt"
-#define UPDATE_DIR "/user/data/ps5save/updates"
-#define UPDATE_CACHE UPDATE_DIR "/update.elf"
-#define UPDATE_META UPDATE_DIR "/update.txt"
+#define UPDATE_DIR PS5SAVEPLUS_DATA_DIR "/updates"
+#define UPDATE_META UPDATE_DIR "/candidate.txt"
+#define UPDATE_INSTALLED UPDATE_DIR "/installed.txt"
+#define UPDATE_PREVIOUS UPDATE_DIR "/previous.txt"
+#define UPDATE_FAILED UPDATE_DIR "/failed.txt"
 #define UPDATE_ATTEMPT UPDATE_DIR "/attempt.txt"
+#define UPDATE_MANAGED_MODE UPDATE_DIR "/managed-mode"
 #define UPDATE_ID_PREFIX "PS5SAVEPLUS_RELEASE="
 static const char update_identity[] __attribute__((used)) = UPDATE_ID_PREFIX PS5SAVE_RELEASE;
 
@@ -32,22 +35,31 @@ static const char *update_message="Waiting for startup check.";
 static update_manifest_t update_pending;
 static time_t update_last_check;
 static int update_curl_ready;
+static int update_managed;
+static char update_slot[128];
+static char update_installed_tag[UPDATE_TAG_CAP];
+#define CONTROL_FILE PS5SAVEPLUS_DATA_DIR "/settings.conf"
+static atomic_int updates_enabled=1;
+static atomic_int backups_paused=0;
 
 static void update_report(int state,const char *message) {
   pthread_mutex_lock(&update_mutex);
   update_state=state;update_message=message;
   pthread_mutex_unlock(&update_mutex);
 }
-static void update_status(int *state,const char **message,char tag[UPDATE_TAG_CAP]) {
+static void update_status(int *state,const char **message,char tag[UPDATE_TAG_CAP],
+                          int *managed,char installed[UPDATE_TAG_CAP]) {
   pthread_mutex_lock(&update_mutex);
   *state=update_state;*message=update_message;
   memcpy(tag,update_pending.tag,UPDATE_TAG_CAP);
+  *managed=update_managed;
+  memcpy(installed,update_installed_tag,UPDATE_TAG_CAP);
   pthread_mutex_unlock(&update_mutex);
 }
 static int update_directory(void) {
-  if(mkdir("/user/data/ps5save",0700)&&errno!=EEXIST)return -1;
+  if(mkdir(PS5SAVEPLUS_DATA_DIR,0700)&&errno!=EEXIST)return -1;
   struct stat st;
-  if(lstat("/user/data/ps5save",&st)||!S_ISDIR(st.st_mode))return -1;
+  if(lstat(PS5SAVEPLUS_DATA_DIR,&st)||!S_ISDIR(st.st_mode))return -1;
   if(mkdir(UPDATE_DIR,0700)&&errno!=EEXIST)return -1;
   return lstat(UPDATE_DIR,&st)||!S_ISDIR(st.st_mode)?-1:0;
 }
@@ -94,6 +106,53 @@ static unsigned char *update_read(const char *path,size_t cap,size_t *size) {
   if(off!=len||more!=0){free(buf);return NULL;}
   *size=len;return buf;
 }
+/* Independent of the selected USB; writes serialized with update state. */
+static void update_load_controls(void) {
+  struct stat st;
+  if(lstat(CONTROL_FILE,&st)&&errno==ENOENT)return;
+  size_t n;
+  unsigned char *data=update_read(CONTROL_FILE,128,&n);
+  const char fmt[]="software_updates=0\nbackups_paused=0\n";
+  size_t a=strlen("software_updates="),b=strlen("software_updates=0\nbackups_paused=");
+  if(data&&n==sizeof fmt-1&&(data[a]=='0'||data[a]=='1')&&(data[b]=='0'||data[b]=='1')) {
+    int u=data[a]=='1',p=data[b]=='1';
+    data[a]=data[b]='0';
+    if(!memcmp(data,fmt,n)) {
+      atomic_store(&updates_enabled,u);atomic_store(&backups_paused,p);
+      free(data);return;
+    }
+  }
+  free(data);
+  atomic_store(&updates_enabled,0);
+  logq("WARNING: Invalid service settings; software updates disabled.");
+}
+
+static int update_begin(int manual);
+static int update_set_control(int software,int enabled) {
+  pthread_mutex_lock(&update_mutex);
+  if(software&&update_busy(update_state)) {
+    pthread_mutex_unlock(&update_mutex);return -2;
+  }
+  int u=software?enabled:atomic_load(&updates_enabled);
+  int p=software?atomic_load(&backups_paused):!enabled;
+  char data[80];
+  int n=snprintf(data,sizeof data,"software_updates=%d\nbackups_paused=%d\n",u,p);
+  if(n<=0||(size_t)n>=sizeof data||update_directory()||
+     update_write_atomic(CONTROL_FILE,(const unsigned char *)data,(size_t)n)) {
+    pthread_mutex_unlock(&update_mutex);return -1;
+  }
+  atomic_store(&updates_enabled,u);atomic_store(&backups_paused,p);
+  if(software) {
+    memset(&update_pending,0,sizeof update_pending);
+    update_state=u?UPDATE_IDLE:UPDATE_DISABLED;
+    update_message=u?"Waiting for update check.":"Software updates disabled.";
+    update_last_check=0;
+  }
+  pthread_mutex_unlock(&update_mutex);
+  if(software&&u)(void)update_begin(0);
+  return 0;
+}
+
 static int update_same(const update_manifest_t *a,const update_manifest_t *b) {
   return a->size==b->size&&!strcmp(a->tag,b->tag)&&!strcmp(a->sha256,b->sha256);
 }
@@ -119,8 +178,22 @@ static int update_payload_valid(const update_manifest_t *m,const unsigned char *
     if(data[i]=='P'&&!memcmp(data+i,identity,(size_t)len+1))return 1;
   return 0;
 }
+static int update_payload_path(const update_manifest_t *m,char path[PATH_MAX]) {
+  update_version_t v;
+  if(update_version(m->tag,&v))return -1;
+  int n=snprintf(path,PATH_MAX,UPDATE_DIR "/ps5saveplus_%s.elf",m->tag);
+  return n<0||n>=PATH_MAX?-1:0;
+}
+static int update_write_manifest(const char *path,const update_manifest_t *m) {
+  char data[UPDATE_MANIFEST_CAP];
+  int n=snprintf(data,sizeof data,UPDATE_MAGIC "%s\n%zu\n%s\n",m->tag,m->size,m->sha256);
+  if(n<=0||(size_t)n>=sizeof data)return -1;
+  return update_write_atomic(path,(const unsigned char *)data,(size_t)n);
+}
 static unsigned char *update_read_payload(const update_manifest_t *m) {
-  size_t n;unsigned char *b=update_read(UPDATE_CACHE,m->size,&n);
+  char path[PATH_MAX];
+  if(update_payload_path(m,path))return NULL;
+  size_t n;unsigned char *b=update_read(path,m->size,&n);
   if(b&&!update_payload_valid(m,b,n)){free(b);b=NULL;}
   return b;
 }
@@ -171,6 +244,8 @@ static int update_https(const char *url,unsigned char *data,size_t cap,size_t *s
   if(code!=CURLE_OK||status!=200||!b.used)return -1;
   *size=b.used;return 0;
 }
+#include "pldmgr_update.h"
+
 /* Checking is deliberately metadata-only. Even a verified cached update
  * is just an offer until the user approves that exact version. */
 static void update_offer(const update_manifest_t *m,const char *message) {
@@ -179,9 +254,42 @@ static void update_offer(const update_manifest_t *m,const char *message) {
   pthread_mutex_unlock(&update_mutex);
 }
 static void *update_check_worker(void *arg) {
-  (void)arg;
+  int manual=(int)(intptr_t)arg;
   update_manifest_t remote;
   unsigned char manifest[UPDATE_MANIFEST_CAP];size_t n=0;
+  pm_copy_t managed;
+  int manager=pm_status(manual,&managed);
+  if(manager<0) {
+    update_report(UPDATE_ERROR,"Payload Manager status is ambiguous, stale or unsupported. Check its installed copies and catalog.");
+    return NULL;
+  }
+  if(manager==1) {
+    pthread_mutex_lock(&update_mutex);
+    update_managed=1;strcpy(update_slot,managed.slot);
+    strcpy(update_installed_tag,managed.installed);
+    pthread_mutex_unlock(&update_mutex);
+    const char *tag=NULL;
+    if(managed.available&&strcmp(managed.installed,managed.latest)&&
+       !update_newer(PS5SAVE_RELEASE,managed.latest)&&
+       !update_newer(managed.installed,managed.latest))tag=managed.latest;
+    else if(update_newer(managed.installed,PS5SAVE_RELEASE))tag=managed.installed;
+    if(!tag) {
+      update_report(!strcmp(managed.installed,PS5SAVE_RELEASE)?UPDATE_CURRENT:UPDATE_ERROR,
+                    !strcmp(managed.installed,PS5SAVE_RELEASE)?"Installed and running versions match.":"Payload Manager's installed version differs. Check its catalog.");
+      return NULL;
+    }
+    char url[256];
+    int len=snprintf(url,sizeof url,UPDATE_REPO "/download/%s/ps5saveplus-update.txt",tag);
+    if(len<=0||(size_t)len>=sizeof url||
+       update_https(url,manifest,sizeof manifest-1,&n)||
+       update_manifest_parse(manifest,n,&remote)||strcmp(remote.tag,tag)) {
+      update_report(UPDATE_ERROR,"Could not verify the Payload Manager release against GitHub.");return NULL;
+    }
+    update_offer(&remote,!strcmp(tag,PS5SAVE_RELEASE)?
+      "Synchronize the installed autoload version through Payload Manager.":
+      "Update available through Payload Manager.");
+    return NULL;
+  }
   if(update_https(UPDATE_LATEST,manifest,sizeof manifest-1,&n)||
      update_manifest_parse(manifest,n,&remote)) {
     update_manifest_t cached;
@@ -202,7 +310,38 @@ static void *update_download_worker(void *arg) {
   (void)arg;
   pthread_mutex_lock(&update_mutex);
   update_manifest_t approved=update_pending;
+  int managed=update_managed;char slot[PM_SLOT_CAP];strcpy(slot,update_slot);
   pthread_mutex_unlock(&update_mutex);
+  if(managed) {
+    pm_copy_t copy;
+    if(pm_status(0,&copy)!=1||strcmp(copy.slot,slot)) {
+      update_report(UPDATE_ERROR,"Payload Manager installation changed. Check again.");return NULL;
+    }
+    char installed[UPDATE_TAG_CAP],result_slot[PM_SLOT_CAP];
+    strcpy(installed,copy.installed);strcpy(result_slot,copy.slot);
+    if(strcmp(copy.installed,approved.tag)) {
+      if(!copy.available||strcmp(copy.latest,approved.tag)||update_newer(copy.installed,approved.tag)) {
+        update_report(UPDATE_ERROR,"Payload Manager offer changed. Check again before installing.");return NULL;
+      }
+      if(pm_action("update",slot,result_slot,installed)) {
+        if(pm_status(0,&copy)!=1||strcmp(copy.installed,approved.tag)) {
+          update_report(UPDATE_ERROR,"Payload Manager did not confirm the stored update. Check its status before restarting.");return NULL;
+        }
+        strcpy(result_slot,copy.slot);strcpy(installed,copy.installed);
+      }
+      if(strcmp(installed,approved.tag)) {
+        update_report(UPDATE_ERROR,"Payload Manager stored a different version; it was not launched. Check its autoload before restarting.");return NULL;
+      }
+    }
+    if(update_directory()||update_write_atomic(UPDATE_MANAGED_MODE,(const unsigned char *)"1\n",2)) {
+      update_report(UPDATE_ERROR,"Payload Manager stored the update, but local update mode could not be saved.");return NULL;
+    }
+    pthread_mutex_lock(&update_mutex);
+    strcpy(update_slot,result_slot);strcpy(update_installed_tag,installed);
+    update_state=UPDATE_READY;update_message="Stored by Payload Manager. Waiting for the backup service to be idle.";
+    pthread_mutex_unlock(&update_mutex);
+    return NULL;
+  }
   if(update_directory()) {update_report(UPDATE_ERROR,"Update storage is unavailable.");return NULL;}
   update_manifest_t cached;
   if(update_cached(&cached)&&update_same(&cached,&approved)) {
@@ -226,7 +365,8 @@ static void *update_download_worker(void *arg) {
     update_report(UPDATE_ERROR,"Update download or SHA-256/ELF verification failed.");
     return NULL;
   }
-  ok=!update_write_atomic(UPDATE_CACHE,data,got)&&
+  char path[PATH_MAX];
+  ok=!update_payload_path(&approved,path)&&!update_write_atomic(path,data,got)&&
      !update_write_atomic(UPDATE_META,(const unsigned char *)manifest,(size_t)n);
   free(data);
   if(!ok) {update_report(UPDATE_ERROR,"Could not save verified update.");return NULL;}
@@ -235,6 +375,9 @@ static void *update_download_worker(void *arg) {
 }
 static int update_begin(int manual) {
   pthread_mutex_lock(&update_mutex);
+  if(!atomic_load(&updates_enabled)) {
+    pthread_mutex_unlock(&update_mutex);return -2;
+  }
   if(update_busy(update_state)) {
     pthread_mutex_unlock(&update_mutex);return 0;
   }
@@ -245,8 +388,9 @@ static int update_begin(int manual) {
   update_last_check=now;update_state=UPDATE_CHECKING;
   update_message="Checking GitHub releases.";
   memset(&update_pending,0,sizeof update_pending);
+  update_managed=0;update_slot[0]=0;update_installed_tag[0]=0;
   pthread_t t;
-  if(pthread_create(&t,NULL,update_check_worker,NULL)) {
+  if(pthread_create(&t,NULL,update_check_worker,(void *)(intptr_t)manual)) {
     update_state=UPDATE_ERROR;update_message="Could not start update check.";
     pthread_mutex_unlock(&update_mutex);return -1;
   }
@@ -256,8 +400,9 @@ static int update_begin(int manual) {
  * Reject outdated offers, duplicate approvals and requests during checks. */
 static int update_approve(const char *tag,size_t len) {
   pthread_mutex_lock(&update_mutex);
-  if(!update_can_approve(update_state,&update_pending,tag,len)||
-     !update_newer(update_pending.tag,PS5SAVE_RELEASE)) {
+  if(!atomic_load(&updates_enabled)||!update_can_approve(update_state,&update_pending,tag,len)||
+     (!update_newer(update_pending.tag,PS5SAVE_RELEASE)&&
+      !(update_managed&&!strcmp(update_pending.tag,PS5SAVE_RELEASE)))) {
     pthread_mutex_unlock(&update_mutex);return -1;
   }
   update_state=UPDATE_DOWNLOADING;update_message="Downloading verified release.";
@@ -270,14 +415,28 @@ static int update_approve(const char *tag,size_t len) {
 }
 static void update_start(void) {
   update_curl_ready=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
-  (void)update_begin(0);
+  if(atomic_load(&updates_enabled))(void)update_begin(0);
+  else update_report(UPDATE_DISABLED,"Software updates disabled.");
 }
-/* Clear the previous handoff marker after a successful backup pass.
- * It is never an authorization to install a new version. */
+/* Installation is confirmed by the new process after acquiring the
+ * exclusive lock and opening its dashboard. No USB or successful backup is
+ * required. Candidate files are never a boot authorization by themselves. */
 static void update_confirm_running(void) {
-  update_manifest_t attempted;
-  if(!update_read_meta(UPDATE_ATTEMPT,&attempted)&&!strcmp(attempted.tag,PS5SAVE_RELEASE))
-    (void)unlink(UPDATE_ATTEMPT);
+  update_manifest_t attempted,installed,failed;
+  if(update_read_meta(UPDATE_ATTEMPT,&attempted)||strcmp(attempted.tag,PS5SAVE_RELEASE))return;
+  unsigned char *payload=update_read_payload(&attempted);
+  if(!payload)return;
+  free(payload);
+  if(!update_read_meta(UPDATE_INSTALLED,&installed)&&
+     !update_same(&installed,&attempted)&&update_newer(attempted.tag,installed.tag)) {
+    if(update_write_manifest(UPDATE_PREVIOUS,&installed))return;
+  }
+  if(update_write_manifest(UPDATE_INSTALLED,&attempted))return;
+  if(!update_read_meta(UPDATE_FAILED,&failed)&&update_same(&failed,&attempted))
+    (void)unlink(UPDATE_FAILED);
+  (void)unlink(UPDATE_ATTEMPT);
+  (void)unlink(UPDATE_MANAGED_MODE);
+  sync();
 }
 static double update_clock(void) {
   struct timespec ts;if(clock_gettime(CLOCK_MONOTONIC,&ts))return 0;
@@ -313,25 +472,17 @@ static int update_send(const unsigned char *data,size_t size) {
   rc=sent==size?shutdown(fd,SHUT_WR):-1;
   close(fd);return rc;
 }
-/* Called exclusively between backup passes and migrations. If a valid new
- * process requests the existing instance lock, the old main loop exits.
- * Failure to send/start never proactively stops the old instance. */
-static int update_apply_if_ready(int lock) {
-  pthread_mutex_lock(&update_mutex);
-  if(!update_can_apply(update_state)) {pthread_mutex_unlock(&update_mutex);return 0;}
-  update_manifest_t m=update_pending;
-  update_state=UPDATE_APPLYING;update_message="Handing verified ELF to local loader.";
-  pthread_mutex_unlock(&update_mutex);
-  unsigned char *data=update_read_payload(&m);
+/* Called before services start or between backup passes. The old process
+ * remains active if the local loader cannot transfer the new ELF. */
+static int update_handoff(int lock,const update_manifest_t *m) {
+  unsigned char *data=update_read_payload(m);
   if(!data) {update_report(UPDATE_ERROR,"Cached update no longer passes verification.");return 0;}
-  char attempt[UPDATE_MANIFEST_CAP];
-  int n=snprintf(attempt,sizeof attempt,UPDATE_MAGIC "%s\n%zu\n%s\n",m.tag,m.size,m.sha256);
-  if(n<=0||(size_t)n>=sizeof attempt||
-     update_write_atomic(UPDATE_ATTEMPT,(const unsigned char *)attempt,(size_t)n)) {
+  if(update_write_manifest(UPDATE_ATTEMPT,m)) {
     free(data);update_report(UPDATE_ERROR,"Could not record safe update handoff.");return 0;
   }
-  int sent=update_send(data,m.size);free(data);
+  int sent=update_send(data,m->size);free(data);
   if(sent) {
+    (void)unlink(UPDATE_ATTEMPT);
     update_report(UPDATE_ERROR,"Local ELF loader (TCP 9021) unavailable or transfer failed. Current payload kept running.");
     return 0;
   }
@@ -348,5 +499,69 @@ static int update_apply_if_ready(int lock) {
   }
   update_report(UPDATE_ERROR,"ELF sent but new instance not confirmed. Current payload kept running.");
   return 0;
+}
+
+/* On boot, consider only a previously confirmed installation. A persisted
+ * unconfirmed handoff quarantines the failing version; try the previous
+ * confirmed version if it is newer than this bootstrap, otherwise start
+ * this bootstrap. This does not fetch or approve new releases. */
+static int update_bootstrap(int lock) {
+  struct stat mode;
+  if(!lstat(UPDATE_MANAGED_MODE,&mode))return 0;
+  update_manifest_t installed,attempt,failed;
+  if(update_read_meta(UPDATE_INSTALLED,&installed)||
+     !update_newer(installed.tag,PS5SAVE_RELEASE))return 0;
+  if(!update_read_meta(UPDATE_ATTEMPT,&attempt)&&update_same(&attempt,&installed)) {
+    if(update_write_manifest(UPDATE_FAILED,&installed))return 0;
+    (void)unlink(UPDATE_ATTEMPT);
+  }
+  if(!update_read_meta(UPDATE_FAILED,&failed)&&update_same(&failed,&installed)) {
+    if(update_read_meta(UPDATE_PREVIOUS,&installed)||
+       !update_newer(installed.tag,PS5SAVE_RELEASE)||
+       update_same(&installed,&failed))return 0;
+    if(!update_read_meta(UPDATE_ATTEMPT,&attempt)&&update_same(&attempt,&installed))
+      return 0; /* both confirmed releases failed to start */
+  }
+  if(update_handoff(lock,&installed))return 1;
+  logq("WARNING: Confirmed local PS5SavePlus version could not start; using bootstrap.");
+  return 0;
+}
+
+static int update_apply_if_ready(int lock) {
+  pthread_mutex_lock(&update_mutex);
+  if(!atomic_load(&updates_enabled)||!update_can_apply(update_state)) {
+    pthread_mutex_unlock(&update_mutex);return 0;
+  }
+  update_manifest_t m=update_pending;
+  int managed=update_managed;char slot[PM_SLOT_CAP];strcpy(slot,update_slot);
+  update_state=UPDATE_APPLYING;update_message=managed?"Launching the stored Payload Manager update.":"Handing verified ELF to local loader.";
+  pthread_mutex_unlock(&update_mutex);
+  if(managed) {
+    pm_copy_t copy;
+    if(pm_status(0,&copy)!=1||strcmp(copy.slot,slot)||strcmp(copy.installed,m.tag)) {
+      update_report(UPDATE_ERROR,"Payload Manager's stored version changed. Check again.");return 0;
+    }
+    if(!strcmp(m.tag,PS5SAVE_RELEASE)) {
+      update_report(UPDATE_CURRENT,"Installed and running versions match.");return 0;
+    }
+    char launched_slot[PM_SLOT_CAP],launched[UPDATE_TAG_CAP];
+    if(pm_action("launch",slot,launched_slot,launched)||strcmp(launched,m.tag)) {
+      update_report(UPDATE_ERROR,"Payload Manager did not confirm launching the approved version.");return 0;
+    }
+    double deadline=update_clock()+15.0;
+    while(update_clock()<deadline) {
+      struct pollfd p={.fd=lock,.events=POLLIN};
+      int ready=poll(&p,1,250);
+      if(ready<0&&errno==EINTR)continue;
+      if(ready<0||(p.revents&(POLLERR|POLLHUP|POLLNVAL)))break;
+      if(ready>0&&(p.revents&POLLIN)) {
+        int fd=accept(lock,NULL,NULL);if(fd>=0)close(fd);
+        return 1;
+      }
+    }
+    update_report(UPDATE_ERROR,"Update stored but replacement process did not connect. Current payload kept running.");
+    return 0;
+  }
+  return update_handoff(lock,&m);
 }
 #endif

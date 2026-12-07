@@ -22,6 +22,7 @@
 #define PS5SAVE_USB_TEST 1
 #define STORAGE_USB_PREFIX TEST_ROOT "/usb"
 #define STORAGE_STATE_DIR TEST_ROOT "/console"
+#define STORAGE_LEGACY_STATE_DIR TEST_ROOT "/old-console"
 #define st_mtimespec st_mtim
 #define st_ctimespec st_ctim
 #define SPACE_MARGIN (1024)
@@ -219,6 +220,18 @@ int main(void) {
   assert(!storage_mark_active());
   char original_id[STORAGE_ID_LEN+1];strcpy(original_id,storage_active_id);
   assert(storage_valid_id(original_id));
+
+  /* New internal namespace recovers only the validated prior selection,
+   * preserves the old file, and subsequently gives the new file priority. */
+  make_dirs(STORAGE_LEGACY_STATE_DIR);
+  char saved_id[STORAGE_ID_LEN+2];
+  snprintf(saved_id,sizeof saved_id,"%s\n",original_id);
+  file_write(STORAGE_LEGACY_STATE_DIR "/active-usb",saved_id);
+  assert(!unlink(STORAGE_STATE_DIR "/active-usb"));
+  simulated_reboot();
+  assert(!storage_choose_initial_usb() && !strcmp(USB_ROOT,first));
+  file_expect(STORAGE_STATE_DIR "/active-usb",saved_id);
+  file_expect(STORAGE_LEGACY_STATE_DIR "/active-usb",saved_id);
 
   /* A pre-existing destination is NEVER replaced. */
   snprintf(path,sizeof path,"%s/ps5save-plus",second);make_dirs(path);

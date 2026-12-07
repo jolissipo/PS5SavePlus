@@ -29,17 +29,23 @@ Backups start automatically when the payload launches, then run at the configure
 
 ## Software updates
 
+**Settings → Software updates** can disable automatic and manual checks and new software installations independently of USB availability. The pause/resume control beside the backup status suspends automatic backup passes after any current pass completes, without stopping the Dashboard. Both preferences are stored internally and require the existing pairing code to change.
+
 From v0.1.7-alpha, the built-in updater checks this repository's latest published release automatically at startup. Click the refresh icon immediately beside the version to check again.
 
 - If you already have the latest version, a brief inline message confirms it.
 - If a new version is available, its version number and **Update now** appear beside the icon. You can ignore the offer and continue using your current version.
 - Only selecting **Update now** downloads and installs the offered version. HTTPS, SHA-256, ELF format and embedded release identity are verified before the local loader receives it. Installation waits until backup work is idle.
 
-Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified updates are cached at `/user/data/ps5save/updates/`; a compatible running local ELF loader on TCP port 9021 is required to launch them.
+Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified standalone updates are cached as versioned ELF files at `/user/data/ps5saveplus/updates/`. Candidate, confirmed installation, previous installation and handoff metadata are kept separately; a compatible running local ELF loader on TCP port 9021 is required to launch them.
 
-**Existing autoload setups:** the updater does not overwrite your original autoloader ELF. Replace that file with v0.1.7-alpha or later once to adopt the confirmation-first policy on every boot. Older bootstrap ELFs can still install releases automatically, and booting an older ELF may require confirming the update again. Keep a known-good ELF for manual recovery.
+**Payload Manager (0.6.5 or newer):** add the custom repository URL `https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-catalog.json`, install PS5Save+ from that catalog, and select it for autoload. Remove the old local copy from autoload. For a uniquely identified catalog installation, the Dashboard uses the documented API to update the stored slot and launch the approved version; it never edits Payload Manager directories. Rechecks guard against changed offers, but API v1 cannot pin a version in the update request. If the catalog changes during the request, an unexpected installed version is reported rather than deliberately launched. Manual imports and older/disabled APIs use standalone updates.
+
+**Existing manual autoload setups:** replace the original ELF with v0.1.8-alpha once. From that version, the bootstrap checks the confirmed local installation before starting the Dashboard or backups; this works offline and even with software updates disabled. A failed transfer leaves the bootstrap running. If a handed-off process never confirms startup, the next boot avoids that version and can use a previous confirmed local release. The original autoload file remains untouched. Keep a known-good ELF for manual recovery. Older bootstrap ELFs cannot be corrected retroactively.
 
 ## Your backups and settings
+
+On a fresh installation, PS5Save+ offers to import the detected upstream backups in the Dashboard. Unlock Settings and choose **Import backups** or **Start fresh**. PS5Save+ can copy the original PS5Save USB layout (`backup/`, `backup_daily/`, `backup.conf`, and an optional `backup.conf.bak`) into `ps5save-plus/`. It verifies the staged copy before publishing it and leaves the original files unchanged. Additional USB space is required. Existing PS5Save+ installations are never automatically merged with upstream data.
 
 Backup data, configuration and history are stored on the selected USB drive:
 
@@ -107,8 +113,9 @@ A transfer to another USB drive preserves the original data until the destinatio
 
 ## Important notes
 
-- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.7-alpha requires physical-console validation of the corrected USB I/O and new HTTPS/loader path. Other firmware versions have not been verified here.
-- **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5save/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
+- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.8-alpha requires physical-console validation of the update, import, pause/resume and loader handoff paths. Other firmware versions have not been verified here.
+- **Internal state:** PS5Save+ keeps its settings, USB selection, notification icon and verified updates under `/user/data/ps5saveplus/`. The prior validated `active-usb` selection is copied from the old directory if needed. Old files are not removed. Temporary save images use `/data/ps5saveplus-tmp`. The shared instance lock and mount point remain intentionally compatible with upstream to prevent concurrent save mounting.
+- **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5saveplus/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
 - **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
 - **Access:** the dashboard uses HTTP on port **8755**. Keep it on a trusted local network; do not expose it to the internet.
 - **Incremental checks:** device ID changes after reboot or USB remount do not by themselves force a new backup. Ordinary files with ambiguous metadata changes are checked byte-for-byte before reuse. Decrypted saves use the upstream v4 image-stamp policy (size, mtime and inode); this is not a full integrity scan. Existing indexes and snapshots remain compatible.

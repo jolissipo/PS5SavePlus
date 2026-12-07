@@ -44,3 +44,6 @@ ${CC:-cc} ${CFLAGS:-} -std=c11 -D_DEFAULT_SOURCE -UNDEBUG -Wall -Wextra -Werror 
 
 ${CC:-cc} ${CFLAGS:-} -std=c11 -Wall -Wextra -Werror tests/update_format.c -o "$test_dir/update-format"
 "$test_dir/update-format"
+
+${CC:-cc} ${CFLAGS:-} -std=c11 -Wall -Wextra -Werror tests/pldmgr_json.c -o "$test_dir/pldmgr-json"
+"$test_dir/pldmgr-json"

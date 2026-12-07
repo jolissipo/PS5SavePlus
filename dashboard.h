@@ -66,6 +66,7 @@ static dashboard_state_t dashboard_state;
 static volatile sig_atomic_t dashboard_resume_requested;
 static volatile sig_atomic_t backup_resume_requested;
 static atomic_uint dashboard_listener_restores;
+static atomic_int dashboard_listener_ready;
 static void dashboard_on_continue(int signal_number) {
   (void)signal_number;
   dashboard_resume_requested = 1;
@@ -245,7 +246,10 @@ static void dashboard_serve_status(int fd) {
   char buf[1600];
 #ifdef PS5SAVE_DYNAMIC_STORAGE
   int update;const char *update_info;char update_tag[UPDATE_TAG_CAP];
-  update_status(&update,&update_info,update_tag);
+  int update_managed;char installed_tag[UPDATE_TAG_CAP];
+  update_status(&update,&update_info,update_tag,&update_managed,installed_tag);
+  int import_state;char import_token[STORAGE_ID_LEN+1];
+  legacy_status(&import_state,import_token);
 #endif
   int n = snprintf(buf, sizeof buf,
       "{\"version\":\"%s\","
@@ -257,7 +261,9 @@ static void dashboard_serve_status(int fd) {
       "\"usbFree\":%llu,\"usbTotal\":%llu,"
       "\"usbDevice\":\"%s\",\"usbMoving\":%s,\"usbPercent\":%u,"
       "\"usbDiagnostic\":\"%s\",\"usbErrno\":%d,"
-      "\"updateState\":%d,\"updateMessage\":\"%s\",\"updateTag\":\"%s\"}",
+      "\"updateState\":%d,\"updateMessage\":\"%s\",\"updateTag\":\"%s\","
+      "\"updatesEnabled\":%s,\"backupsPaused\":%s,\"importState\":%d,\"importToken\":\"%s\","
+      "\"updateManaged\":%s,\"installedVersion\":\"%s\"}",
 #ifdef PS5SAVE_RELEASE
       PS5SAVE_RELEASE,
 #else
@@ -277,9 +283,12 @@ static void dashboard_serve_status(int fd) {
       atomic_load(&storage_migrating) ? "true" : "false",
       atomic_load(&storage_migration_percent),
       usb_online?"USB ready":storage_diagnostic_text(),atomic_load(&storage_status_errno),
-      update,update_info,update_tag
+      update,update_info,update_tag,
+      atomic_load(&updates_enabled)?"true":"false",
+      atomic_load(&backups_paused)?"true":"false",import_state,import_token,
+      update_managed?"true":"false",installed_tag
 #else
-      "false", 0u,"",0,0,"Update service unavailable in host tests.",""
+      "false", 0u,"",0,0,"Update service unavailable in host tests.","","true","false",0,"","false",""
 #endif
   );
   if(n < 0 || (size_t)n >= sizeof buf) {
@@ -524,7 +533,8 @@ static void dashboard_request(int fd) {
   if(strcmp(method, "POST") ||
      (strcmp(path, "/api/pair") && strcmp(path, "/api/unlock") &&
       strcmp(path, "/api/session") && strcmp(path, "/api/config") &&
-      strcmp(path, "/api/update") && strcmp(path, "/api/update/install"))) {
+      strcmp(path, "/api/update") && strcmp(path, "/api/update/install") &&
+       strcmp(path, "/api/control") && strcmp(path, "/api/import"))) {
     dashboard_text(fd, 405, "Method not allowed");
     return;
   }
@@ -569,10 +579,39 @@ static void dashboard_request(int fd) {
   } else if(!strcmp(path,"/api/update")) {
 #ifdef PS5SAVE_DYNAMIC_STORAGE
     if(needed) dashboard_text(fd,400,"Update request must be empty.");
-    else if(update_begin(1)) dashboard_text(fd,429,"Please retry after 10 seconds.");
-    else dashboard_text(fd,200,"Update check requested.");
+    else {
+      int rc=update_begin(1);
+      if(rc==-2)dashboard_text(fd,409,"Software updates are disabled.");
+      else if(rc)dashboard_text(fd,429,"Please retry after 10 seconds.");
+      else dashboard_text(fd,200,"Update check requested.");
+    }
 #else
     dashboard_text(fd,503,"Update service unavailable.");
+#endif
+  } else if(!strcmp(path,"/api/import")) {
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    if(!editor_authorized(req))dashboard_text(fd,403,"Unlock settings first.");
+    else {
+      int rc=legacy_request(body,needed);
+      if(rc)dashboard_text(fd,409,"Import offer changed or storage is busy. Check the dashboard and try again.");
+      else dashboard_text(fd,200,"Import choice saved.");
+    }
+#else
+    dashboard_text(fd,503,"Import unavailable.");
+#endif
+  } else if(!strcmp(path,"/api/control")) {
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    if(!editor_authorized(req))dashboard_text(fd,403,"Unlock settings first.");
+    else if(needed!=9||(memcmp(body,"updates=",8)&&memcmp(body,"backups=",8))||
+            (body[8]!='0'&&body[8]!='1'))dashboard_text(fd,400,"Invalid service setting.");
+    else {
+      int rc=update_set_control(body[0]=='u',body[8]=='1');
+      if(rc==-2)dashboard_text(fd,409,"Wait for the current software update operation to finish.");
+      else if(rc)dashboard_text(fd,503,"Could not save service setting.");
+      else dashboard_text(fd,200,"Setting saved.");
+    }
+#else
+    dashboard_text(fd,503,"Service controls unavailable.");
 #endif
   } else if(!strcmp(path,"/api/update/install")) {
 #ifdef PS5SAVE_DYNAMIC_STORAGE
@@ -627,6 +666,7 @@ static void *dashboard_worker(void *arg) {
         sleep(2);
         continue;
       }
+      atomic_store(&dashboard_listener_ready,1);
       atomic_fetch_add(&dashboard_listener_restores, 1);
       logq("PS5Save+ dashboard: HTTP listener restored on port %d.", DASHBOARD_PORT);
     }
@@ -679,7 +719,10 @@ static void dashboard_start(void) {
     return;
   }
   pthread_detach(thread);
-  if(fd >= 0) logq("PS5Save+ dashboard listening on TCP %d (read-only)", DASHBOARD_PORT);
+  if(fd >= 0) {
+    atomic_store(&dashboard_listener_ready,1);
+    logq("PS5Save+ dashboard listening on TCP %d (read-only)", DASHBOARD_PORT);
+  }
 }
 
 #endif /* !BACKUP_HOST_TEST */
