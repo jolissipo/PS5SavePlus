@@ -9,9 +9,9 @@
 
 #define UPDATE_REPO "https://github.com/jolissipo/PS5SavePlus/releases"
 #define UPDATE_LATEST UPDATE_REPO "/latest/download/ps5saveplus-update.txt"
-#define UPDATE_DIR "/user/data/ps5save/updates"
-#define UPDATE_CACHE UPDATE_DIR "/update.elf"
-#define UPDATE_META UPDATE_DIR "/update.txt"
+#define UPDATE_DIR PS5SAVEPLUS_DATA_DIR "/updates"
+#define UPDATE_CACHE UPDATE_DIR "/ps5saveplus.elf"
+#define UPDATE_META UPDATE_DIR "/manifest.txt"
 #define UPDATE_ATTEMPT UPDATE_DIR "/attempt.txt"
 #define UPDATE_ID_PREFIX "PS5SAVEPLUS_RELEASE="
 static const char update_identity[] __attribute__((used)) = UPDATE_ID_PREFIX PS5SAVE_RELEASE;
@@ -45,9 +45,9 @@ static void update_status(int *state,const char **message,char tag[UPDATE_TAG_CA
   pthread_mutex_unlock(&update_mutex);
 }
 static int update_directory(void) {
-  if(mkdir("/user/data/ps5save",0700)&&errno!=EEXIST)return -1;
+  if(mkdir(PS5SAVEPLUS_DATA_DIR,0700)&&errno!=EEXIST)return -1;
   struct stat st;
-  if(lstat("/user/data/ps5save",&st)||!S_ISDIR(st.st_mode))return -1;
+  if(lstat(PS5SAVEPLUS_DATA_DIR,&st)||!S_ISDIR(st.st_mode))return -1;
   if(mkdir(UPDATE_DIR,0700)&&errno!=EEXIST)return -1;
   return lstat(UPDATE_DIR,&st)||!S_ISDIR(st.st_mode)?-1:0;
 }

@@ -206,11 +206,13 @@ int sceNotificationSend(int user_id, bool is_logged, const char *payload);
 #define NOTIFICATION_USER_ID 0xfe /* same local/broadcast user as SMP */
 #define NOTIFICATION_JSON_SIZE 16384
 
+#define PS5SAVEPLUS_DATA_DIR "/user/data/ps5saveplus"
+#define PS5SAVEPLUS_LEGACY_DATA_DIR "/user/data/ps5save"
 #ifndef NOTIFICATION_ICON_DIR
-#define NOTIFICATION_ICON_DIR "/user/data/ps5save"
+#define NOTIFICATION_ICON_DIR PS5SAVEPLUS_DATA_DIR
 #endif
 #define PS5SAVE_RELEASE "v0.1.7-alpha"
-#define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification-v4.png"
+#define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification.png"
 
 static const char PS5SAVE_VERSION[] = PS5SAVE_RELEASE;
 

@@ -66,7 +66,8 @@ static int storage_usb_online(const char *root, uint64_t *free_bytes,
 /* The marker is a random installation ID, not a mount name. The console
  * remembers the active ID even if its volume is absent at the next boot. */
 #ifndef STORAGE_STATE_DIR
-#define STORAGE_STATE_DIR "/user/data/ps5save"
+#define STORAGE_STATE_DIR PS5SAVEPLUS_DATA_DIR
+#define STORAGE_LEGACY_STATE_DIR PS5SAVEPLUS_LEGACY_DATA_DIR
 #endif
 #define STORAGE_STATE_FILE "active-usb"
 #define STORAGE_ID_LEN 32
@@ -220,12 +221,29 @@ static int storage_write_id(int dir, const char *name, const char *id) {
   ps5_at_unlink(dir,tmp,0); return -1;
 }
 
+static int storage_save_selection(const char *id);
+
 static int storage_load_selection(void) {
   if(storage_selection_loaded && !storage_selection_invalid) return 0;
   int dir = open(STORAGE_STATE_DIR,O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   int rc = dir < 0 ? (errno == ENOENT ? 0 : -1) :
              storage_read_id(dir,STORAGE_STATE_FILE,storage_active_id,0);
   if(dir >= 0) close(dir);
+#ifdef STORAGE_LEGACY_STATE_DIR
+  /* Copy only our fork's validated selection. The original project's directory
+   * is not ours to rename or delete. A new selection always takes precedence. */
+  if(rc == 0) {
+    int legacy = open(STORAGE_LEGACY_STATE_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    if(legacy >= 0) {
+      rc = storage_read_id(legacy,STORAGE_STATE_FILE,storage_active_id,0);
+      close(legacy);
+      if(rc == 1) {
+        int saved = storage_save_selection(storage_active_id);
+        if(saved == -1) rc = -1;
+      }
+    } else if(errno != ENOENT) rc = -1;
+  }
+#endif
   storage_selection_loaded = 1;
   storage_selection_invalid = rc < 0;
   return rc < 0 ? -1 : 0;

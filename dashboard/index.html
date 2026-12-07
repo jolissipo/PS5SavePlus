@@ -282,14 +282,14 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     return "Every "+amount+" "+unit+(amount===1?"":"s");
   }
   function backupPresentation(x){
-    if(!x.usbOnline)return {label:"Backups paused",tone:"bad",summary:"Your backup USB is unavailable. Backups will resume when it returns.",result:"Backup USB unavailable"};
-    if(x.usbMoving)return {label:"Moving backups",tone:"warn",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
-    if(x.running)return {label:"Backup in progress",tone:"ok",summary:"Checking for new or changed files.",result:"Checking now"};
-    if(!x.hasRun)return {label:"Starting",tone:"warn",summary:"Waiting for the first backup check.",result:"Waiting for first check"};
+    if(!x.usbOnline)return {label:"USB unavailable",tone:"bad",summary:"Your backup USB is unavailable. Backups will resume when it returns.",result:"Backup USB unavailable"};
+    if(x.usbMoving)return {label:"Transferring",tone:"warn",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
+    if(x.running)return {label:"Checking backups",tone:"ok",summary:"Checking for new or changed files.",result:"Checking now"};
+    if(!x.hasRun)return {label:"Initializing",tone:"warn",summary:"Waiting for the first backup check.",result:"Waiting for first check"};
     if(x.failed||x.snapshot<0)return {label:"Needs attention",tone:"bad",summary:x.snapshot<0&&!x.failed?"The daily snapshot could not be created. See the diagnostic logs.":"A backup error occurred. See the diagnostic logs for details.",result:"Problems detected"};
     if(x.skipped)return {label:"Needs attention",tone:"warn",summary:"Some files were skipped. See the console notifications or diagnostic logs.",result:"Some files skipped"};
-    if(x.deferred)return {label:"Waiting for game to close",tone:"warn",summary:"Some saves will be checked again after the game closes.",result:"Waiting for game to close"};
-    return {label:"Backups active",tone:"ok",summary:x.copied?"New or changed files were saved successfully.":"No changes needed to be saved during the last check.",result:"Check completed"};
+    if(x.deferred)return {label:"Waiting for game",tone:"warn",summary:"Some saves will be checked again after the game closes.",result:"Waiting for game to close"};
+    return {label:"Operational",tone:"ok",summary:x.copied?"New or changed files were saved successfully.":"No changes needed to be saved during the last check.",result:"Check completed"};
   }
   function status(){
     var sequence=++statusSequence;
@@ -309,7 +309,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       notice.hidden=!busy&&x.usbOnline;
       if(x.usbMoving){
         var progress=x.usbPercent>0?" · "+x.usbPercent+"%":"";
-        badge.textContent="Moving backups"+progress;
+        badge.textContent="Transferring"+progress;
         notice.textContent="USB backup transfer in progress"+progress+
           ". You can view the dashboard and logs; Settings is temporarily disabled.";
       } else if(x.running) {
@@ -331,7 +331,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       text("lastResult",presentation.result);
     }).catch(function(){
       if(sequence!==statusSequence)return;
-      var badge=byId("overall");badge.className="pill bad";badge.textContent="Connection lost";
+      var badge=byId("overall");badge.className="pill bad";badge.textContent="Disconnected";
       text("passSummary","Cannot reach the PS5. The information shown may be out of date.");
     });
   }
