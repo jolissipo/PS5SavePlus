@@ -10,7 +10,7 @@ LDLIBS := -lSceFsInternalForVsh -lSceNotification -lSceSystemService -lSceIpmi -
 
 all: ps5saveplus.elf
 
-ps5saveplus.elf: main.c launcher_installer.c launcher/param.json notification_icon.h usb_storage.h usb_io.h ps5_at.h usb_migrate.h legacy_import.h updater.h update_format.h updater_ca.pem $(UPDATER_DEPS)/.ready backup.conf backup_progress.h title_activity.h change_index.h dashboard.h dashboard_browser.h dashboard_editor.h ps5save_i18n.h dashboard/index.html VERSION
+ps5saveplus.elf: main.c launcher_installer.c launcher/param.json notification_icon.h usb_storage.h usb_io.h ps5_at.h usb_migrate.h legacy_import.h updater.h pldmgr_update.h pldmgr_json.h update_format.h updater_ca.pem $(UPDATER_DEPS)/.ready backup.conf backup_progress.h title_activity.h change_index.h dashboard.h dashboard_browser.h dashboard_editor.h ps5save_i18n.h dashboard/index.html VERSION
 	$(CC) $(CFLAGS) main.c $(LDLIBS) -o $@
 
 $(UPDATER_DEPS)/.ready: tools/build-updater-deps.sh

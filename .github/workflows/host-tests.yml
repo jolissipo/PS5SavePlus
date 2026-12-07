@@ -142,7 +142,24 @@ jobs:
             exit 0
           fi
           printf 'PS5SAVEPLUS-UPDATE-1\n%s\n%s\n%s\n' "$TAG" "$(wc -c < "$ELF" | tr -d ' ')" "$(sha256sum "$ELF" | cut -d ' ' -f 1)" > ps5saveplus-update.txt
-          gh release create "$TAG" "$ELF" ps5saveplus-update.txt \
+          python3 - "$TAG" "$ELF" <<'PY'
+          import sys, json, hashlib, datetime, pathlib
+          tag, elf = sys.argv[1:]
+          entry = {
+              "id": "ps5saveplus", "name": "PS5Save+",
+              "filename": elf,
+              "url": f"https://github.com/jolissipo/PS5SavePlus/releases/download/{tag}/{elf}",
+              "source": "https://github.com/jolissipo/PS5SavePlus/releases",
+              "description": "Automatic save backups with a web dashboard",
+              "version": tag, "last_update": datetime.date.today().isoformat(),
+              "category": "Files & Saves",
+              "checksum": hashlib.sha256(pathlib.Path(elf).read_bytes()).hexdigest(),
+              "author": "jolissipo",
+              "details_url": "https://raw.githubusercontent.com/jolissipo/PS5SavePlus/main/README.md"
+          }
+          pathlib.Path("ps5saveplus-catalog.json").write_text(json.dumps({"name": "PS5Save+", "payloads": [entry]}, indent=2) + "\n")
+          PY
+          gh release create "$TAG" "$ELF" ps5saveplus-update.txt ps5saveplus-catalog.json \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "PS5Save+ $TAG" \

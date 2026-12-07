@@ -39,6 +39,8 @@ From v0.1.7-alpha, the built-in updater checks this repository's latest publishe
 
 Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified updates are cached at `/user/data/ps5saveplus/updates/`; a compatible running local ELF loader on TCP port 9021 is required to launch them.
 
+**Payload Manager (0.6.5 or newer):** add the custom repository URL `https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-catalog.json`, install PS5Save+ from that catalog, and select it for autoload. Remove the old local copy from autoload. For a uniquely identified catalog installation, the Dashboard uses the documented API to update the stored slot and launch the approved version; it never edits Payload Manager directories. Rechecks guard against changed offers, but API v1 cannot pin a version in the update request. If the catalog changes during the request, an unexpected installed version is reported rather than deliberately launched. Manual imports and older/disabled APIs use standalone updates.
+
 **Existing manual autoload setups:** replace the original ELF with v0.1.8-alpha once. From that version, the bootstrap checks the confirmed local installation before starting the Dashboard or backups; this works offline and even with software updates disabled. A failed transfer leaves the bootstrap running. If a handed-off process never confirms startup, the next boot avoids that version and can use a previous confirmed local release. The original autoload file remains untouched. Keep a known-good ELF for manual recovery. Older bootstrap ELFs cannot be corrected retroactively.
 
 ## Your backups and settings

@@ -559,60 +559,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     byId("pairForm").hidden=true;
     byId("settingsForm").hidden=!enabled;
     byId("advanced").hidden=!enabled;
-    if(serviceStatus)displayServiceControls(serviceStatus);
+    if(typeof serviceStatus!=="undefined"&&serviceStatus)displayServiceControls(serviceStatus);
   }
-  var serviceStatus=null,controlPosting=false;
-  function showUnlock(messageId){
-    if(sessionToken)return true;
-    if(settingsBusy){text(messageId,"Wait for the current backup to finish, then unlock Settings.");return false;}
-    document.querySelector('nav button[data-tab="settings"]').click();
-    text("pairMessage","Unlock settings to change service controls.");
-    return false;
-  }
-  function displayServiceControls(x){
-    serviceStatus=x;
-    var pause=byId("backupToggle"),updates=byId("updatesEnabled");
-    pause.textContent=x.backupsPaused?"▶":"Ⅱ";
-    pause.title=x.backupsPaused?"Resume automatic backups":"Pause automatic backups";
-    pause.setAttribute("aria-label",pause.title);
-    pause.disabled=controlPosting||x.usbMoving||!!x.importState;
-    updates.checked=x.updatesEnabled!==false;
-    updates.disabled=controlPosting||!sessionToken||settingsBusy||
-      [1,2,3,7].indexOf(Number(x.updateState))!==-1;
-    byId("settingsForm").hidden=!sessionToken||!x.usbOnline;
-    byId("advanced").hidden=!sessionToken||!x.usbOnline;
-    byId("legacyImport").hidden=!x.importState;
-    text("importDescription",x.importState===4?
-      "Import failed. Original files are unchanged. Check available USB space and try again.":
-      x.importState===3?"Copying and verifying the original backups. Keep the USB connected.":
-      "Import the existing backups, daily snapshots and settings from "+(x.usbDevice||"your USB")+" without modifying the original files.");
-    text("importBackups",x.importState===4?"Retry import":"Import backups");
-    byId("importBackups").disabled=controlPosting||[1,4].indexOf(x.importState)===-1;
-    byId("skipImport").disabled=byId("importBackups").disabled;
-  }
-  function serviceAction(path,body,output){
-    if(controlPosting||!showUnlock(output))return;
-    controlPosting=true;
-    if(serviceStatus)displayServiceControls(serviceStatus);
-    post(path,body,{"X-PS5Save-Session":sessionToken}).then(function(message){
-      text(output,message);
-    }).catch(function(e){text(output,e.message);if(e.status===403){sessionToken="";setEditingState(false);}})
-    .then(function(){controlPosting=false;status();});
-  }
-  byId("backupToggle").addEventListener("click",function(){
-    if(serviceStatus)serviceAction("/api/control","backups="+(serviceStatus.backupsPaused?"1":"0"),"backupControlMessage");
-  });
-  byId("updatesEnabled").addEventListener("change",function(){
-    serviceAction("/api/control","updates="+(this.checked?"1":"0"),"controlMessage");
-  });
-  byId("importBackups").addEventListener("click",function(){
-    if(serviceStatus&&serviceStatus.importToken)
-      serviceAction("/api/import","I"+serviceStatus.importToken,"importMessage");
-  });
-  byId("skipImport").addEventListener("click",function(){
-    if(serviceStatus&&serviceStatus.importToken)
-      serviceAction("/api/import","S"+serviceStatus.importToken,"importMessage");
-  });
   function verifyEditorSession(){
     if(!sessionToken)return;
     var checked=sessionToken;
@@ -793,6 +741,58 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   }
   byId("viewLogs").addEventListener("click",toggleLogs);
   byId("historyToggle").addEventListener("click",function(){historyExpanded=!historyExpanded;renderHistory();});
+  var serviceStatus=null,controlPosting=false;
+  function showUnlock(messageId){
+    if(sessionToken)return true;
+    if(settingsBusy){text(messageId,"Wait for the current backup to finish, then unlock Settings.");return false;}
+    document.querySelector('nav button[data-tab="settings"]').click();
+    text("pairMessage","Unlock settings to change service controls.");
+    return false;
+  }
+  function displayServiceControls(x){
+    serviceStatus=x;
+    var pause=byId("backupToggle"),updates=byId("updatesEnabled");
+    pause.textContent=x.backupsPaused?"▶":"Ⅱ";
+    pause.title=x.backupsPaused?"Resume automatic backups":"Pause automatic backups";
+    pause.setAttribute("aria-label",pause.title);
+    pause.disabled=controlPosting||x.usbMoving||!!x.importState;
+    updates.checked=x.updatesEnabled!==false;
+    updates.disabled=controlPosting||!sessionToken||settingsBusy||
+      [1,2,3,7].indexOf(Number(x.updateState))!==-1;
+    byId("settingsForm").hidden=!sessionToken||!x.usbOnline;
+    byId("advanced").hidden=!sessionToken||!x.usbOnline;
+    byId("legacyImport").hidden=!x.importState;
+    text("importDescription",x.importState===4?
+      "Import failed. Original files are unchanged. Check available USB space and try again.":
+      x.importState===3?"Copying and verifying the original backups. Keep the USB connected.":
+      "Import the existing backups, daily snapshots and settings from "+(x.usbDevice||"your USB")+" without modifying the original files.");
+    text("importBackups",x.importState===4?"Retry import":"Import backups");
+    byId("importBackups").disabled=controlPosting||[1,4].indexOf(x.importState)===-1;
+    byId("skipImport").disabled=byId("importBackups").disabled;
+  }
+  function serviceAction(path,body,output){
+    if(controlPosting||!showUnlock(output))return;
+    controlPosting=true;
+    if(serviceStatus)displayServiceControls(serviceStatus);
+    post(path,body,{"X-PS5Save-Session":sessionToken}).then(function(message){
+      text(output,message);
+    }).catch(function(e){text(output,e.message);if(e.status===403){sessionToken="";setEditingState(false);}})
+    .then(function(){controlPosting=false;status();});
+  }
+  byId("backupToggle").addEventListener("click",function(){
+    if(serviceStatus)serviceAction("/api/control","backups="+(serviceStatus.backupsPaused?"1":"0"),"backupControlMessage");
+  });
+  byId("updatesEnabled").addEventListener("change",function(){
+    serviceAction("/api/control","updates="+(this.checked?"1":"0"),"controlMessage");
+  });
+  byId("importBackups").addEventListener("click",function(){
+    if(serviceStatus&&serviceStatus.importToken)
+      serviceAction("/api/import","I"+serviceStatus.importToken,"importMessage");
+  });
+  byId("skipImport").addEventListener("click",function(){
+    if(serviceStatus&&serviceStatus.importToken)
+      serviceAction("/api/import","S"+serviceStatus.importToken,"importMessage");
+  });
   function updateAction(path,tag,message){
     if(updatePosting)return Promise.resolve();
     updatePosting=true;updateManual=true;statusSequence++;
