@@ -263,7 +263,7 @@ static int update_remember_managed(void) {
   return update_directory()||update_write_atomic(UPDATE_MANAGED_MODE,(const unsigned char *)"1\n",2);
 }
 static int update_standalone_allowed(int manager) {
-  return (manager==0||manager==-2)&&!update_managed_known();
+  return pm_standalone_allowed(manager,update_managed_known());
 }
 static void *update_check_worker(void *arg) {
   int manual=(int)(intptr_t)arg;

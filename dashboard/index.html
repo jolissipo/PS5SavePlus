@@ -261,7 +261,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     else if(state===2)message="Waiting to install…";
     else if(state===3)message="Installing update…";
     else if(state===4)message=x.updateManaged?"Installed and running versions match.":"You're up to date.";
-    else if(offered)message=x.updateManaged?(x.updateTag===version?"Sync autoload to "+x.updateTag:x.updateTag+" available via Payload Manager"):x.updateTag+" available";
+    else if(offered)message=x.updateManaged?(x.updateTag===version?"Sync autoload to "+x.updateTag:x.updateTag+" available via Payload Manager"):x.updateTag+" available"+(x.updateManaged===false?" · Standalone":"");
     else if(state===7)message="Downloading update…";
     button.disabled=updatePosting||busy;
     button.className="update-button"+(state===1||state===3||state===7?" busy":"");

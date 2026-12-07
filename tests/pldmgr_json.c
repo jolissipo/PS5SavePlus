@@ -22,6 +22,12 @@ int main(void) {
   assert(!pm_parse_action(action,strlen(action),slot,tag));
   assert(!strcmp(tag,"v0.1.9-alpha"));
   assert(!pm_safe_slot("repo/ps5save@1a2b3c4d"));
-  puts("PASS managed update JSON, exact slot identity, local and ambiguous slot rejection");
+  assert(pm_standalone_allowed(0,0));
+  assert(pm_standalone_allowed(-2,0));
+  for(int s=-3;s<=1;s++)assert(!pm_standalone_allowed(s,1));
+  assert(!pm_standalone_allowed(-3,0));
+  assert(!pm_standalone_allowed(-1,0));
+  assert(!pm_standalone_allowed(1,0));
+  puts("PASS managed update JSON, exact slot identity, local and ambiguous slot rejection, managed fallback protection");
   return 0;
 }

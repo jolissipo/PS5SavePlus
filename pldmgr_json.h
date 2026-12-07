@@ -8,6 +8,11 @@
 #include <ctype.h>
 #define PM_JSON_TOKENS 512
 #define PM_SLOT_CAP 128
+/* No implicit independent update for a known managed installation, or
+ * when the manager reports an ambiguous/disabled API. */
+static inline int pm_standalone_allowed(int status,int known_managed) {
+  return !known_managed&&(status==0||status==-2);
+}
 typedef struct {size_t start,end;int next;char type;} pm_token_t;
 typedef struct {const char *s;size_t n,pos;int count;pm_token_t t[PM_JSON_TOKENS];} pm_json_t;
 static inline void pm_ws(pm_json_t *j) {
