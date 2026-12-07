@@ -12,7 +12,9 @@
   <a href="#ui-preview">Screenshots</a>
 </p>
 
-PS5Save+ is a fork of [PS5Save](https://github.com/heni0xyz/PS5Save), incorporating the latest [upstream v4 release](https://github.com/heni0xyz/PS5Save/releases/tag/v4), including the fix for unnecessary full backups after cold boot and Rest Mode. It retains automatic incremental backups, daily snapshots and game-aware protection, and adds a local web dashboard, multi-USB management and built-in payload updates.
+PS5Save+ is a complementary project built on [PS5Save by heni0xyz](https://github.com/heni0xyz/PS5Save), whose backup engine remains at the heart of this fork. The goal is to build on the original project's work, not replace it, by adding a local web dashboard, multi-USB management and built-in payload updates while retaining its incremental backups, daily snapshots and game-aware protection.
+
+We aim to stay aligned with upstream development and incorporate future improvements and fixes after reviewing their compatibility. The current beta includes the changes from [PS5Save v4](https://github.com/heni0xyz/PS5Save/releases/tag/v4), including the fix for unnecessary full backups after cold boot and Rest Mode.
 
 > [!NOTE]
 > **Beta software.** PS5Save+ is under active development. It has passed automated regression tests and has been tested on a real PS5, but bugs and unexpected behaviour may still occur, especially on untested firmware or configurations. Keep a separate copy of important saves and report any problems through [GitHub Issues](https://github.com/jolissipo/PS5SavePlus/issues), ideally with your firmware version, payload version, steps to reproduce and relevant logs.
@@ -198,6 +200,16 @@ sh tests/run-host-tests.sh
 ```
 
 GitHub Actions runs the host tests, compiles the PS5 ELF and publishes validated releases.
+
+## Community and contributions
+
+PS5Save+ is an open-source community project. Feature suggestions, bug reports, testing on different console configurations, code contributions and independent forks are all welcome.
+
+- Open an [issue](https://github.com/jolissipo/PS5SavePlus/issues) to report a problem or suggest an improvement.
+- Submit a [pull request](https://github.com/jolissipo/PS5SavePlus/pulls) to contribute code, tests or documentation.
+- Feel free to [fork PS5Save+](https://github.com/jolissipo/PS5SavePlus/fork) and build upon it under the GPL-3.0 licence.
+
+We aim to share improvements that may benefit the original project with upstream whenever appropriate, while respecting the original authorship, licence and contributions. The project is better when knowledge and improvements flow in both directions. Its continued development benefits from the involvement of the wider PS5 homebrew community.
 
 ## Credits and licence
 
