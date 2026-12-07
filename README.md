@@ -41,6 +41,8 @@ Checks and update downloads do not need a mounted USB. Network or download failu
 
 ## Your backups and settings
 
+On a fresh installation, PS5Save+ can copy the original PS5Save USB layout (`backup/`, `backup_daily/`, `backup.conf`, and an optional `backup.conf.bak`) into `ps5save-plus/`. It verifies the staged copy before publishing it and leaves the original files unchanged. Additional USB space is required. Existing PS5Save+ installations are never automatically merged with upstream data.
+
 Backup data, configuration and history are stored on the selected USB drive:
 
 ```text

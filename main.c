@@ -910,65 +910,28 @@ static int storage_default_config(void) {
   return 1;
 }
 
-static int storage_move_legacy(const char *legacy, const char *destination,
-                               int expect_dir) {
-  struct stat old_st, new_st;
-  if(lstat(legacy, &old_st)) return errno == ENOENT ? 0 : -1;
-  if((expect_dir && !S_ISDIR(old_st.st_mode)) ||
-     (!expect_dir && !S_ISREG(old_st.st_mode))) {
-    logq("Legacy storage path is not the expected type: %s", legacy);
-    return -1;
-  }
-  if(!lstat(destination, &new_st)) {
-    /* A conflicting backup directory must never be erased or merged
-     * automatically. Stop the migration and preserve both trees. */
-    if(expect_dir) {
-      logq("WARNING: Storage migration conflict; both directories exist: %s and %s",
-           legacy, destination);
-      return -1;
-    }
-    /* Both configs exist: the new one takes precedence, the legacy original
-     * is left untouched for manual recovery. */
-    logq("Retaining pre-existing legacy config; new config takes precedence.");
-    return 0;
-  }
-  if(errno != ENOENT || rename(legacy, destination)) {
-    logq("ERROR: Could not move legacy storage %s to %s: %s",
-         legacy, destination, strerror(errno));
-    return -1;
-  }
-  logq("Migrated legacy storage %s to %s", legacy, destination);
-  return 1;
-}
+#include "legacy_import.h"
 
-/* Called before the web server and before the first backup pass. Migrates
- * all three old paths on the same USB filesystem through rename(), avoiding
- * gigabytes of recopy or destructive deletion.
- *
- * Migration is restartable after interruption. A conflict halts startup,
- * instead of silently switching to a fresh, empty set of backups.
- */
+/* A fresh installation can import the upstream backup tree. Once a Plus
+ * directory exists it is authoritative; root-level upstream data is not a
+ * conflict and must never be merged or altered by a later startup. */
 static int storage_prepare(void) {
   struct stat st;
   if(lstat(USB_ROOT, &st) || !S_ISDIR(st.st_mode)) {
     logq("WARNING: USB storage is unavailable: %s", USB_ROOT);
     return -1;
   }
-  if(mkdir_p(STORAGE_ROOT)) {
-    logq("ERROR: Could not create PS5Save+ directory: %s", STORAGE_ROOT);
-    return -1;
+  if(lstat(STORAGE_ROOT,&st)) {
+    if(errno!=ENOENT)return -1;
+    int imported=legacy_import();
+    if(imported<0) {
+      logq("WARNING: Original PS5Save import incomplete; original files preserved.");
+      return -1;
+    }
+    if(imported>0)logq("Imported PS5Save backups and settings; original files preserved.");
+    if(mkdir_p(STORAGE_ROOT))return -1;
   }
-  if(lstat(STORAGE_ROOT, &st) || !S_ISDIR(st.st_mode)) return -1;
-
-  if(storage_move_legacy(LEGACY_BACKUP_ROOT, BACKUP_ROOT, 1) < 0 ||
-     storage_move_legacy(LEGACY_DAILY_ROOT, DAILY_ROOT, 1) < 0 ||
-     storage_move_legacy(LEGACY_CONF_PATH, CONF_PATH, 0) < 0 ||
-#ifdef PS5SAVE_DYNAMIC_STORAGE
-     storage_move_legacy(LEGACY_CONF_BAK, storage_conf_bak, 0) < 0)
-#else
-     storage_move_legacy(LEGACY_CONF_BAK, CONF_PATH ".bak", 0) < 0)
-#endif
-    return -1;
+  if(lstat(STORAGE_ROOT,&st)||!S_ISDIR(st.st_mode))return -1;
   return storage_default_config() < 0 ? -1 : 0;
 }
 

@@ -327,10 +327,12 @@ static int storage_priority(const storage_pin_t *p) {
      && S_ISREG(st.st_mode)) return 4;
   if(!ps5_at_stat(p->fd,"ps5save-plus/backup.conf",&st,AT_SYMLINK_NOFOLLOW)
      && S_ISREG(st.st_mode)) return 3;
+  if(!ps5_at_stat(p->fd,"ps5save-plus/backup",&st,AT_SYMLINK_NOFOLLOW)
+     && S_ISDIR(st.st_mode)) return 3;
   if(!ps5_at_stat(p->fd,"backup.conf",&st,AT_SYMLINK_NOFOLLOW)
      && S_ISREG(st.st_mode)) return 2;
-  if(!ps5_at_stat(p->fd,"ps5save-plus/backup",&st,AT_SYMLINK_NOFOLLOW)
-     && S_ISDIR(st.st_mode)) return 1;
+  if((!ps5_at_stat(p->fd,"backup",&st,AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode)) ||
+     (!ps5_at_stat(p->fd,"backup_daily",&st,AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode))) return 2;
   return 0;
 }
 
