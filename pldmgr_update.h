@@ -43,10 +43,13 @@ static int pm_status(int refresh,pm_copy_t *out) {
   char *buf=malloc(PM_RESPONSE_CAP);
   if(!buf)return -1;
   size_t n;
-  int rc=0;
+  /* -2: manager unavailable, -3: API explicitly disabled.
+   * Neither proves that a previously managed slot has disappeared. */
+  int rc=-2;
   if(!pm_request("info",0,buf,&n,5L)) {
     pm_json_t j;
     if(pm_parse(&j,buf,n)||pm_bool(&j,pm_field(&j,0,"ok"))!=1)rc=-1;
+    else if(pm_bool(&j,pm_field(&j,0,"enabled"))==0)rc=-3;
     else if(pm_bool(&j,pm_field(&j,0,"enabled"))==1) {
       int api=pm_field(&j,0,"api");
       if(api<0||j.t[api].end-j.t[api].start>9||
@@ -56,7 +59,7 @@ static int pm_status(int refresh,pm_copy_t *out) {
         rc=pm_request(refresh?"status?id=ps5saveplus&refresh=1":"status?id=ps5saveplus",0,buf,&n,120L)?
           -1:pm_parse_status(buf,n,out);
       }
-    }
+    } else rc=-1;
   }
   free(buf);return rc;
 }

@@ -8,6 +8,11 @@
 #include <ctype.h>
 #define PM_JSON_TOKENS 512
 #define PM_SLOT_CAP 128
+/* No implicit independent update for a known managed installation, or
+ * when the manager reports an ambiguous/disabled API. */
+static inline int pm_standalone_allowed(int status,int known_managed) {
+  return !known_managed&&(status==0||status==-2);
+}
 typedef struct {size_t start,end;int next;char type;} pm_token_t;
 typedef struct {const char *s;size_t n,pos;int count;pm_token_t t[PM_JSON_TOKENS];} pm_json_t;
 static inline void pm_ws(pm_json_t *j) {
@@ -128,6 +133,20 @@ static inline int pm_safe_slot(const char *s) {
   for(const char *p=s+17;*p;p++)if(!isxdigit((unsigned char)*p))return 0;
   return 1;
 }
+/* Normalize the catalog-only short alpha label at the API boundary.
+ * Manifests, URLs, ELF identities and approvals continue to use full tags. */
+static inline int pm_normalize_tag(char tag[UPDATE_TAG_CAP]) {
+  update_version_t v;
+  if(!update_version(tag,&v))return 0;
+  size_t n=strlen(tag);
+  if(n<2||n+5>=UPDATE_TAG_CAP||tag[n-1]!='a')return -1;
+  char full[UPDATE_TAG_CAP];
+  memcpy(full,tag,n-1);
+  memcpy(full+n-1,"-alpha",7);
+  if(update_version(full,&v)||v.stable||v.alpha)return -1;
+  strcpy(tag,full);
+  return 0;
+}
 /* 1 = exactly one supported managed slot, 0 = not catalog-managed,
  * -1 = ambiguous, stale or malformed. Never choose a slot heuristically. */
 static inline int pm_parse_status(const char *buf,size_t n,pm_copy_t *out) {
@@ -150,8 +169,7 @@ static inline int pm_parse_status(const char *buf,size_t n,pm_copy_t *out) {
      !pm_safe_slot(out->slot)||
      pm_string(&j,pm_field(&j,first,"installed_version"),out->installed,sizeof out->installed)||
      pm_string(&j,pm_field(&j,first,"latest_version"),out->latest,sizeof out->latest))return -1;
-  update_version_t v;
-  if(update_version(out->installed,&v)||update_version(out->latest,&v))return -1;
+  if(pm_normalize_tag(out->installed)||pm_normalize_tag(out->latest))return -1;
   out->available=pm_bool(&j,pm_field(&j,first,"update_available"));
   return out->available<0?-1:1;
 }
@@ -160,6 +178,6 @@ static inline int pm_parse_action(const char *buf,size_t n,char slot[PM_SLOT_CAP
   if(pm_parse(&j,buf,n)||pm_bool(&j,pm_field(&j,0,"ok"))!=1||
      pm_string(&j,pm_field(&j,0,"slot"),slot,PM_SLOT_CAP)||!pm_safe_slot(slot)||
      pm_string(&j,pm_field(&j,0,"version"),tag,UPDATE_TAG_CAP))return -1;
-  update_version_t v;return update_version(tag,&v);
+  return pm_normalize_tag(tag);
 }
 #endif

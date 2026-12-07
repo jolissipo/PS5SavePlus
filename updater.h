@@ -253,17 +253,34 @@ static void update_offer(const update_manifest_t *m,const char *message) {
   update_pending=*m;update_state=UPDATE_AVAILABLE;update_message=message;
   pthread_mutex_unlock(&update_mutex);
 }
+/* The marker records observed managed installation, not merely an update
+ * successfully applied through the API. Never silently fall back for it. */
+static int update_managed_known(void) {
+  struct stat st;
+  return !lstat(UPDATE_MANAGED_MODE,&st)||errno!=ENOENT;
+}
+static int update_remember_managed(void) {
+  return update_directory()||update_write_atomic(UPDATE_MANAGED_MODE,(const unsigned char *)"1\n",2);
+}
+static int update_standalone_allowed(int manager) {
+  return pm_standalone_allowed(manager,update_managed_known());
+}
 static void *update_check_worker(void *arg) {
   int manual=(int)(intptr_t)arg;
   update_manifest_t remote;
   unsigned char manifest[UPDATE_MANIFEST_CAP];size_t n=0;
   pm_copy_t managed;
   int manager=pm_status(manual,&managed);
-  if(manager<0) {
-    update_report(UPDATE_ERROR,"Payload Manager status is ambiguous, stale or unsupported. Check its installed copies and catalog.");
+  if(manager!=1&&!update_standalone_allowed(manager)) {
+    update_report(UPDATE_ERROR,manager==-3?"Payload Manager API disabled. Enable it in Payload Manager settings.":
+      "Cannot confirm the managed installation. Check Payload Manager and its catalog; standalone fallback refused.");
     return NULL;
   }
   if(manager==1) {
+    if(update_remember_managed()) {
+      update_report(UPDATE_ERROR,"Could not persist managed installation mode. No update was attempted.");
+      return NULL;
+    }
     pthread_mutex_lock(&update_mutex);
     update_managed=1;strcpy(update_slot,managed.slot);
     strcpy(update_installed_tag,managed.installed);
@@ -301,7 +318,7 @@ static void *update_check_worker(void *arg) {
   if(!update_newer(remote.tag,PS5SAVE_RELEASE)) {
     update_report(UPDATE_CURRENT,"No newer release available.");return NULL;
   }
-  update_offer(&remote,"A new version is available.");
+  update_offer(&remote,"Standalone update available. This does not replace a Payload Manager autoload file.");
   return NULL;
 }
 /* Only update_approve starts this worker. It downloads the exact manifest
@@ -340,6 +357,12 @@ static void *update_download_worker(void *arg) {
     strcpy(update_slot,result_slot);strcpy(update_installed_tag,installed);
     update_state=UPDATE_READY;update_message="Stored by Payload Manager. Waiting for the backup service to be idle.";
     pthread_mutex_unlock(&update_mutex);
+    return NULL;
+  }
+  /* An installation may have become managed since the user saw the offer. */
+  pm_copy_t current;
+  if(!update_standalone_allowed(pm_status(0,&current))) {
+    update_report(UPDATE_ERROR,"Installation mode changed or cannot be verified. Check for updates again.");
     return NULL;
   }
   if(update_directory()) {update_report(UPDATE_ERROR,"Update storage is unavailable.");return NULL;}

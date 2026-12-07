@@ -42,7 +42,8 @@ h1{font-size:26px;line-height:1.2;letter-spacing:-.5px;margin:0}
 #history .history-date{flex:none;color:#a9b6cb;font-size:12px;text-align:right}
 @media(max-width:610px){#history .history-date{font-size:11px}}
 
-.pill{border:1px solid #54667e;border-radius:99px;padding:8px 13px;color:#e4eaf5;font-size:13px;background:#202b3c}
+.pill{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;border:1px solid #54667e;border-radius:99px;padding:8px 13px;color:#b9d1f6;font-size:13px;background:#202b3c}
+#overall::before{content:"";display:inline-block;width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:currentColor}
 .pill.ok{border-color:#438b72;color:#bcf1d9;background:#18352e}
 .pill.bad{border-color:#ae6b61;color:#ffd3cf;background:#412525}
 nav{display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap}
@@ -105,7 +106,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 <header>
  <div class="brand"><div class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="25" height="25" fill="currentColor" focusable="false"><path d="M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z"/></svg></div>
  <div><h1>PS5Save+</h1><div class="subtitle">Automatic save backups · <span class="version-control"><span id="payloadVersion">Checking version…</span><button class="update-button" id="checkUpdate" type="button" aria-label="Check for updates" title="Check for updates"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.1 3A7.5 7.5 0 0 0 18.5 16"/></svg></button></span><span id="updateStatus" class="update-feedback" role="status" aria-live="polite" aria-atomic="true"></span><button type="button" class="update-approve" id="installUpdate" hidden>Update now</button></div></div></div>
- <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span id="overall" class="pill" role="status" aria-live="polite">Connecting…</span><button id="backupToggle" class="secondary-button" type="button" disabled title="Pause automatic backups" aria-label="Pause automatic backups">Ⅱ</button></div>
+ <span id="overall" class="pill" role="status" aria-live="polite">Connecting…</span>
 </header>
 <nav aria-label="Dashboard sections">
  <button type="button" data-tab="overview" aria-pressed="true">Overview</button>
@@ -115,7 +116,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 <p class="muted small" id="activityNotice" role="status" hidden></p>
 <main>
 <section id="overview" class="tab">
- <div class="panel" id="legacyImport" hidden><h2>Existing PS5Save backups found</h2><p id="importDescription" class="small muted">Import your backups, daily snapshots and settings without changing the original files.</p><button class="secondary-button" id="importBackups" type="button">Import backups</button> <button class="secondary-button" id="skipImport" type="button">Start fresh</button><p id="importMessage" role="status" class="message small"></p></div><p id="backupControlMessage" class="message small" role="status"></p>
+ <div class="panel" id="legacyImport" hidden><h2>Existing PS5Save backups found</h2><p id="importDescription" class="small muted">Import your backups, daily snapshots and settings without changing the original files.</p><button class="secondary-button" id="importBackups" type="button">Import backups</button> <button class="secondary-button" id="skipImport" type="button">Start fresh</button><p id="importMessage" role="status" class="message small"></p></div>
  <div class="grid">
   <div class="card"><small>Last checked</small><strong id="lastRun">—</strong><p class="hint" id="lastResult">Waiting for first check</p></div>
   <div class="card"><small>Available USB space</small><strong id="usbFree">—</strong><p class="hint" id="usbTotal">Checking USB drive</p><p class="hint" id="usbCurrent">—</p></div>
@@ -164,6 +165,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   <button class="secondary-button" type="submit">Confirm code</button>
  </form>
  <p id="pairMessage" role="status" class="message small"></p></div>
+ <div class="panel" id="backupServiceSettings"><h2>Automatic backups</h2><label class="field"><input type="checkbox" id="backupToggle" checked disabled>Enable automatic backups</label><p class="small muted">Pause automatic backups without stopping the payload or dashboard. A current backup finishes safely before pausing.</p><p id="backupControlMessage" class="message small" role="status"></p></div>
  <div class="panel" id="softwareSettings"><h2>Software updates</h2><label class="field"><input type="checkbox" id="updatesEnabled" checked disabled>Enable software updates</label><p class="small muted">Allow release checks and installation of new versions.</p><p id="controlMessage" class="message small" role="status"></p></div>
  <div class="panel" id="settingsForm" hidden><h2>Backup settings</h2>
  <form id="preferences">
@@ -259,7 +261,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     else if(state===2)message="Waiting to install…";
     else if(state===3)message="Installing update…";
     else if(state===4)message=x.updateManaged?"Installed and running versions match.":"You're up to date.";
-    else if(offered)message=x.updateManaged?(x.updateTag===version?"Sync autoload to "+x.updateTag:x.updateTag+" available via Payload Manager"):x.updateTag+" available";
+    else if(offered)message=x.updateManaged?(x.updateTag===version?"Sync autoload to "+x.updateTag:x.updateTag+" available via Payload Manager"):x.updateTag+" available"+(x.updateManaged===false?" · Standalone":"");
     else if(state===7)message="Downloading update…";
     button.disabled=updatePosting||busy;
     button.className="update-button"+(state===1||state===3||state===7?" busy":"");
@@ -296,13 +298,13 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     if(x.importState)return {label:x.importState===3?"Importing":"Import available",tone:"warn",summary:x.importState===3?"Copying and verifying existing backups.":"Choose how to handle existing PS5Save backups.",result:x.importState===3?"Import in progress":"Import pending"};
     if(x.backupsPaused&&!x.usbMoving)return {label:x.running?"Pausing":"Paused",tone:"warn",summary:x.running?"Current backup will finish safely.":"Automatic backups are paused.",result:x.running?"Finishing current backup":"Paused by user"};
     if(!x.usbOnline)return {label:"USB unavailable",tone:"bad",summary:"Your backup USB is unavailable. Backups will resume when it returns.",result:"Backup USB unavailable"};
-    if(x.usbMoving)return {label:"Transferring",tone:"warn",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
+    if(x.usbMoving)return {label:"Transferring",tone:"neutral",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
     if(x.running)return {label:"Checking backups",tone:"ok",summary:"Checking for new or changed files.",result:"Checking now"};
-    if(!x.hasRun)return {label:"Initializing",tone:"warn",summary:"Waiting for the first backup check.",result:"Waiting for first check"};
+    if(!x.hasRun)return {label:"Initializing",tone:"neutral",summary:"Waiting for the first backup check.",result:"Waiting for first check"};
     if(x.failed||x.snapshot<0)return {label:"Needs attention",tone:"bad",summary:x.snapshot<0&&!x.failed?"The daily snapshot could not be created. See the diagnostic logs.":"A backup error occurred. See the diagnostic logs for details.",result:"Problems detected"};
     if(x.skipped)return {label:"Needs attention",tone:"warn",summary:"Some files were skipped. See the console notifications or diagnostic logs.",result:"Some files skipped"};
     if(x.deferred)return {label:"Waiting for game",tone:"warn",summary:"Some saves will be checked again after the game closes.",result:"Waiting for game to close"};
-    return {label:"Operational",tone:"ok",summary:x.copied?"New or changed files were saved successfully.":"No changes needed to be saved during the last check.",result:"Check completed"};
+    return {label:"Active",tone:"ok",summary:x.copied?"New or changed files were saved successfully.":"No changes needed to be saved during the last check.",result:"Check completed"};
   }
   function status(){
     var sequence=++statusSequence;
@@ -755,10 +757,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   function displayServiceControls(x){
     serviceStatus=x;
     var pause=byId("backupToggle"),updates=byId("updatesEnabled");
-    pause.textContent=x.backupsPaused?"▶":"Ⅱ";
-    pause.title=x.backupsPaused?"Resume automatic backups":"Pause automatic backups";
-    pause.setAttribute("aria-label",pause.title);
-    pause.disabled=controlPosting||x.usbMoving||!!x.importState;
+    pause.checked=!x.backupsPaused;
+    pause.disabled=controlPosting||!sessionToken||settingsBusy||x.usbMoving||!!x.importState;
     updates.checked=x.updatesEnabled!==false;
     updates.disabled=controlPosting||!sessionToken||settingsBusy||
       [1,2,3,7].indexOf(Number(x.updateState))!==-1;
@@ -782,8 +782,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     }).catch(function(e){text(output,e.message);if(e.status===403){sessionToken="";setEditingState(false);}})
     .then(function(){controlPosting=false;status();});
   }
-  byId("backupToggle").addEventListener("click",function(){
-    if(serviceStatus)serviceAction("/api/control","backups="+(serviceStatus.backupsPaused?"1":"0"),"backupControlMessage");
+  byId("backupToggle").addEventListener("change",function(){
+    if(serviceStatus)serviceAction("/api/control","backups="+(this.checked?"1":"0"),"backupControlMessage");
   });
   byId("updatesEnabled").addEventListener("change",function(){
     serviceAction("/api/control","updates="+(this.checked?"1":"0"),"controlMessage");
