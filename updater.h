@@ -39,7 +39,7 @@ static int update_managed;
 static char update_slot[128];
 static char update_installed_tag[UPDATE_TAG_CAP];
 #define CONTROL_FILE PS5SAVEPLUS_DATA_DIR "/settings.conf"
-static atomic_int updates_enabled=1;
+static atomic_int auto_install_updates=0;
 static atomic_int backups_paused=0;
 
 static void update_report(int state,const char *message) {
@@ -112,44 +112,33 @@ static void update_load_controls(void) {
   if(lstat(CONTROL_FILE,&st)&&errno==ENOENT)return;
   size_t n;
   unsigned char *data=update_read(CONTROL_FILE,128,&n);
-  const char fmt[]="software_updates=0\nbackups_paused=0\n";
-  size_t a=strlen("software_updates="),b=strlen("software_updates=0\nbackups_paused=");
-  if(data&&n==sizeof fmt-1&&(data[a]=='0'||data[a]=='1')&&(data[b]=='0'||data[b]=='1')) {
-    int u=data[a]=='1',p=data[b]=='1';
-    data[a]=data[b]='0';
-    if(!memcmp(data,fmt,n)) {
-      atomic_store(&updates_enabled,u);atomic_store(&backups_paused,p);
-      free(data);return;
-    }
+  int automatic=0,paused=0;
+  if(data&&!update_controls_parse(data,n,&automatic,&paused)) {
+    atomic_store(&auto_install_updates,automatic);
+    atomic_store(&backups_paused,paused);
+    free(data);return;
   }
   free(data);
-  atomic_store(&updates_enabled,0);
-  logq("WARNING: Invalid service settings; software updates disabled.");
+  atomic_store(&auto_install_updates,0);
+  logq("WARNING: Invalid service settings; automatic PS5Save+ updates disabled.");
 }
 
 static int update_begin(int manual);
-static int update_set_control(int software,int enabled) {
+static int update_set_control(int payload_updates,int enabled) {
   pthread_mutex_lock(&update_mutex);
-  if(software&&update_busy(update_state)) {
+  if(payload_updates&&update_busy(update_state)) {
     pthread_mutex_unlock(&update_mutex);return -2;
   }
-  int u=software?enabled:atomic_load(&updates_enabled);
-  int p=software?atomic_load(&backups_paused):!enabled;
+  int u=payload_updates?enabled:atomic_load(&auto_install_updates);
+  int p=payload_updates?atomic_load(&backups_paused):!enabled;
   char data[80];
-  int n=snprintf(data,sizeof data,"software_updates=%d\nbackups_paused=%d\n",u,p);
+  int n=snprintf(data,sizeof data,"auto_install_payload_updates=%d\nbackups_paused=%d\n",u,p);
   if(n<=0||(size_t)n>=sizeof data||update_directory()||
      update_write_atomic(CONTROL_FILE,(const unsigned char *)data,(size_t)n)) {
     pthread_mutex_unlock(&update_mutex);return -1;
   }
-  atomic_store(&updates_enabled,u);atomic_store(&backups_paused,p);
-  if(software) {
-    memset(&update_pending,0,sizeof update_pending);
-    update_state=u?UPDATE_IDLE:UPDATE_DISABLED;
-    update_message=u?"Waiting for update check.":"Software updates disabled.";
-    update_last_check=0;
-  }
+  atomic_store(&auto_install_updates,u);atomic_store(&backups_paused,p);
   pthread_mutex_unlock(&update_mutex);
-  if(software&&u)(void)update_begin(0);
   return 0;
 }
 
@@ -246,11 +235,25 @@ static int update_https(const char *url,unsigned char *data,size_t cap,size_t *s
 }
 #include "pldmgr_update.h"
 
-/* Checking is deliberately metadata-only. Even a verified cached update
- * is just an offer until the user approves that exact version. */
-static void update_offer(const update_manifest_t *m,const char *message) {
+/* Manual checks and cached offers require explicit approval. Only fresh
+ * startup offers can use the persisted, opt-in automatic install policy. */
+static void *update_download_worker(void *arg);
+static int update_start_download_locked(void) {
+  update_state=UPDATE_DOWNLOADING;update_message="Downloading verified PS5Save+ release.";
+  pthread_t t;
+  if(pthread_create(&t,NULL,update_download_worker,NULL)) {
+    update_state=UPDATE_ERROR;update_message="Could not start update download.";
+    return -2;
+  }
+  pthread_detach(t);return 0;
+}
+static void update_offer(const update_manifest_t *m,const char *message,int manual,int fresh) {
   pthread_mutex_lock(&update_mutex);
   update_pending=*m;update_state=UPDATE_AVAILABLE;update_message=message;
+  if(update_auto_allowed(atomic_load(&auto_install_updates),manual,fresh,
+                         update_newer(m->tag,PS5SAVE_RELEASE))) {
+    (void)update_start_download_locked();
+  }
   pthread_mutex_unlock(&update_mutex);
 }
 /* The marker records observed managed installation, not merely an update
@@ -304,25 +307,25 @@ static void *update_check_worker(void *arg) {
     }
     update_offer(&remote,!strcmp(tag,PS5SAVE_RELEASE)?
       "Synchronize the installed autoload version through Payload Manager.":
-      "Update available through Payload Manager.");
+      "Update available through Payload Manager.",manual,1);
     return NULL;
   }
   if(update_https(UPDATE_LATEST,manifest,sizeof manifest-1,&n)||
      update_manifest_parse(manifest,n,&remote)) {
     update_manifest_t cached;
     if(update_cached(&cached))
-      update_offer(&cached,"A verified cached update is available. GitHub could not be reached.");
+      update_offer(&cached,"A verified cached update is available. GitHub could not be reached.",manual,0);
     else update_report(UPDATE_ERROR,"Could not check GitHub. Check the network and console date.");
     return NULL;
   }
   if(!update_newer(remote.tag,PS5SAVE_RELEASE)) {
     update_report(UPDATE_CURRENT,"No newer release available.");return NULL;
   }
-  update_offer(&remote,"Standalone update available. This does not replace a Payload Manager autoload file.");
+  update_offer(&remote,"Standalone update available. This does not replace a Payload Manager autoload file.",manual,1);
   return NULL;
 }
-/* Only update_approve starts this worker. It downloads the exact manifest
- * selected by the user, never a new version discovered mid-download. */
+/* Both explicit approval and the opt-in startup policy bind installation
+ * to the exact verified offer, never a later discovered version. */
 static void *update_download_worker(void *arg) {
   (void)arg;
   pthread_mutex_lock(&update_mutex);
@@ -398,10 +401,7 @@ static void *update_download_worker(void *arg) {
 }
 static int update_begin(int manual) {
   pthread_mutex_lock(&update_mutex);
-  if(!atomic_load(&updates_enabled)) {
-    pthread_mutex_unlock(&update_mutex);return -2;
-  }
-  if(update_busy(update_state)) {
+    if(update_busy(update_state)) {
     pthread_mutex_unlock(&update_mutex);return 0;
   }
   time_t now=time(NULL);
@@ -423,23 +423,17 @@ static int update_begin(int manual) {
  * Reject outdated offers, duplicate approvals and requests during checks. */
 static int update_approve(const char *tag,size_t len) {
   pthread_mutex_lock(&update_mutex);
-  if(!atomic_load(&updates_enabled)||!update_can_approve(update_state,&update_pending,tag,len)||
+  if(!update_can_approve(update_state,&update_pending,tag,len)||
      (!update_newer(update_pending.tag,PS5SAVE_RELEASE)&&
       !(update_managed&&!strcmp(update_pending.tag,PS5SAVE_RELEASE)))) {
     pthread_mutex_unlock(&update_mutex);return -1;
   }
-  update_state=UPDATE_DOWNLOADING;update_message="Downloading verified release.";
-  pthread_t t;
-  if(pthread_create(&t,NULL,update_download_worker,NULL)) {
-    update_state=UPDATE_ERROR;update_message="Could not start update download.";
-    pthread_mutex_unlock(&update_mutex);return -2;
-  }
-  pthread_detach(t);pthread_mutex_unlock(&update_mutex);return 0;
+  int rc=update_start_download_locked();
+  pthread_mutex_unlock(&update_mutex);return rc;
 }
 static void update_start(void) {
   update_curl_ready=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
-  if(atomic_load(&updates_enabled))(void)update_begin(0);
-  else update_report(UPDATE_DISABLED,"Software updates disabled.");
+  (void)update_begin(0);
 }
 /* Installation is confirmed by the new process after acquiring the
  * exclusive lock and opening its dashboard. No USB or successful backup is
@@ -552,7 +546,7 @@ static int update_bootstrap(int lock) {
 
 static int update_apply_if_ready(int lock) {
   pthread_mutex_lock(&update_mutex);
-  if(!atomic_load(&updates_enabled)||!update_can_apply(update_state)) {
+  if(!update_can_apply(update_state)) {
     pthread_mutex_unlock(&update_mutex);return 0;
   }
   update_manifest_t m=update_pending;

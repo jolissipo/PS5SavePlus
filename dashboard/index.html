@@ -166,7 +166,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
  </form>
  <p id="pairMessage" role="status" class="message small"></p></div>
  <div class="panel" id="backupServiceSettings"><h2>Automatic backups</h2><label class="field"><input type="checkbox" id="backupToggle" checked disabled>Enable automatic backups</label><p class="small muted">Pause automatic backups without stopping the payload or dashboard. A current backup finishes safely before pausing.</p><p id="backupControlMessage" class="message small" role="status"></p></div>
- <div class="panel" id="softwareSettings"><h2>Software updates</h2><label class="field"><input type="checkbox" id="updatesEnabled" checked disabled>Enable software updates</label><p class="small muted">Allow release checks and installation of new versions.</p><p id="controlMessage" class="message small" role="status"></p></div>
+ <div class="panel" id="payloadUpdateSettings"><h2>PS5Save+ updates</h2><label class="field"><input type="checkbox" id="autoInstallUpdates" disabled>Automatically install payload updates</label><p class="small muted">PS5Save+ checks for new versions at startup. Enable this option to install available updates automatically. Manual checks always require confirmation.</p><p class="small muted">Only updates PS5Save+. Never updates PS5 system software.</p><p id="controlMessage" class="message small" role="status"></p></div>
  <div class="panel" id="settingsForm" hidden><h2>Backup settings</h2>
  <form id="preferences">
   <label class="field">Backup USB drive
@@ -249,13 +249,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   function displayUpdate(x){
     var state=Number(x.updateState)||0,version=x.version||"",button=byId("checkUpdate"),install=byId("installUpdate");
     var busy=state===1||state===2||state===3||state===7;
-    if(state===8){
-      button.disabled=true;button.className="update-button";button.title="Software updates disabled";
-      install.hidden=true;install.disabled=true;updateAvailableTag="";
-      showUpdateFeedback("Updates disabled",8,false);
-      updateLastKey="8";updateLastVersion=version;return;
-    }
-    var offered=state===6&&!!x.updateTag;
+     var offered=state===6&&!!x.updateTag;
     var message=x.updateMessage||"Update service unavailable.";
     if(state===1)message="Checking for updates…";
     else if(state===2)message="Waiting to install…";
@@ -351,7 +345,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     }).catch(function(){
       if(sequence!==statusSequence)return;
       var badge=byId("overall");badge.className="pill bad";badge.textContent="Disconnected";
-      byId("backupToggle").disabled=true;byId("updatesEnabled").disabled=true;
+      byId("backupToggle").disabled=true;byId("autoInstallUpdates").disabled=true;
       byId("importBackups").disabled=true;byId("skipImport").disabled=true;
       text("passSummary","Cannot reach the PS5. The information shown may be out of date.");
     });
@@ -756,10 +750,10 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   }
   function displayServiceControls(x){
     serviceStatus=x;
-    var pause=byId("backupToggle"),updates=byId("updatesEnabled");
+    var pause=byId("backupToggle"),updates=byId("autoInstallUpdates");
     pause.checked=!x.backupsPaused;
     pause.disabled=controlPosting||!sessionToken||settingsBusy||x.usbMoving||!!x.importState;
-    updates.checked=x.updatesEnabled!==false;
+    updates.checked=x.autoInstallUpdates===true;
     updates.disabled=controlPosting||!sessionToken||settingsBusy||
       [1,2,3,7].indexOf(Number(x.updateState))!==-1;
     byId("settingsForm").hidden=!sessionToken||!x.usbOnline;
@@ -785,8 +779,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   byId("backupToggle").addEventListener("change",function(){
     if(serviceStatus)serviceAction("/api/control","backups="+(this.checked?"1":"0"),"backupControlMessage");
   });
-  byId("updatesEnabled").addEventListener("change",function(){
-    serviceAction("/api/control","updates="+(this.checked?"1":"0"),"controlMessage");
+  byId("autoInstallUpdates").addEventListener("change",function(){
+    serviceAction("/api/control","autoupd="+(this.checked?"1":"0"),"controlMessage");
   });
   byId("importBackups").addEventListener("click",function(){
     if(serviceStatus&&serviceStatus.importToken)

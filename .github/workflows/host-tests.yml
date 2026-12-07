@@ -69,7 +69,7 @@ jobs:
           assert '#include "launcher_installer.c"' in main
           assert 'SYS_thr_set_name, -1, "ps5saveplus.elf"' in main
           assert f'#define PS5SAVE_RELEASE "v{version}"' in main
-          assert re.fullmatch(r"0\.[0-9]+\.[0-9]+-alpha(?:\.[0-9]+)?", version)
+          assert re.fullmatch(r"0\.[0-9]+\.[0-9]+-(?:alpha|beta)(?:\.[0-9]+)?", version)
           PY
           node --check /tmp/ps5save-dashboard.js
           node tests/dashboard-config.js
@@ -149,6 +149,9 @@ jobs:
           # Shorten only the simple alpha label shown by PLDMGR.
           # The actual release URL, ELF filename and manifest remain canonical.
           display_version = tag[:-6] + "a" if tag.endswith("-alpha") else tag
+          if tag.endswith("-beta"):
+              base = tag[:-5]
+              display_version = (base[:-2] if base.endswith(".0") else base) + "b"
           entry = {
               "id": "ps5saveplus", "name": "PS5Save+", "icon_key": "ps5saveplus",
               "filename": elf,

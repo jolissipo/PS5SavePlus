@@ -139,11 +139,16 @@ static inline int pm_normalize_tag(char tag[UPDATE_TAG_CAP]) {
   update_version_t v;
   if(!update_version(tag,&v))return 0;
   size_t n=strlen(tag);
-  if(n<2||n+5>=UPDATE_TAG_CAP||tag[n-1]!='a')return -1;
+  if(n<2||n+7>=UPDATE_TAG_CAP||(tag[n-1]!='a'&&tag[n-1]!='b'))return -1;
   char full[UPDATE_TAG_CAP];
-  memcpy(full,tag,n-1);
-  memcpy(full+n-1,"-alpha",7);
-  if(update_version(full,&v)||v.stable||v.alpha)return -1;
+  int beta=tag[n-1]=='b';
+  memcpy(full,tag,n-1);full[n-1]=0;
+  /* v0.2b is the compact catalog alias for v0.2.0-beta. */
+  unsigned dots=0;
+  for(size_t i=0;i<n-1;i++)if(full[i]=='.')dots++;
+  if(beta&&dots==1)strcat(full,".0");
+  strcat(full,beta?"-beta":"-alpha");
+  if(update_version(full,&v)||v.stable||v.alpha||v.beta!=beta)return -1;
   strcpy(tag,full);
   return 0;
 }

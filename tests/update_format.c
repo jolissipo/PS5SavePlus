@@ -6,6 +6,24 @@
 int main(void) {
   update_manifest_t m;
   assert(update_newer("v0.1.10-alpha","v0.1.9-alpha"));
+  assert(update_newer("v0.2.0-beta","v0.1.9-alpha"));
+  assert(update_newer("v0.2.0-beta","v0.2.0-alpha.9"));
+  assert(update_newer("v0.2.0-beta.2","v0.2.0-beta"));
+  assert(update_newer("v0.2.0","v0.2.0-beta"));
+  assert(!update_newer("v0.2.0-alpha","v0.2.0-beta"));
+  assert(!update_newer("v0.2.0-beta","v0.2.0"));
+  int automatic,paused;
+  const char old[]="software_updates=1\nbackups_paused=1\n";
+  const char off[]="software_updates=0\nbackups_paused=0\n";
+  const char enabled[]="auto_install_payload_updates=1\nbackups_paused=0\n";
+  const char disabled[]="auto_install_payload_updates=0\nbackups_paused=1\n";
+  assert(!update_controls_parse((const unsigned char *)old,sizeof old-1,&automatic,&paused)&&!automatic&&paused);
+  assert(!update_controls_parse((const unsigned char *)off,sizeof off-1,&automatic,&paused)&&!automatic&&!paused);
+  assert(!update_controls_parse((const unsigned char *)enabled,sizeof enabled-1,&automatic,&paused)&&automatic&&!paused);
+  assert(!update_controls_parse((const unsigned char *)disabled,sizeof disabled-1,&automatic,&paused)&&!automatic&&paused);
+  assert(update_controls_parse((const unsigned char *)enabled,sizeof enabled-2,&automatic,&paused));
+  for(int e=0;e<=1;e++)for(int m=0;m<=1;m++)for(int f=0;f<=1;f++)for(int n=0;n<=1;n++)
+    assert(update_auto_allowed(e,m,f,n)==(e&&!m&&f&&n));
   assert(update_newer("v0.1.4-alpha.2","v0.1.4-alpha"));
   assert(update_newer("v1.0.0","v1.0.0-alpha.9"));
   assert(!update_newer("v1.0.0-alpha","v1.0.0"));

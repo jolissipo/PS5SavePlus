@@ -13,7 +13,7 @@ PS5Save+ builds on [PS5Save](https://github.com/heni0xyz/PS5Save). It retains th
 - **Multi-USB management.** Remember the selected backup installation by its persistent identity, not its mount path. Follow USB renumbering automatically, including after a reboot, and pause backups if the selected drive is absent. Select another drive in Settings to transfer a complete backup; transfers are verified byte-for-byte and interrupted transfers can reuse verified files.
 - **Settings without editing files.** Change backup options in the dashboard after entering a pairing code shown on the console. Each browser has its own temporary editing session.
 - **Rest-mode recovery.** The dashboard and backup service recover after the console wakes, provided the payload process remains active. Automatic idle standby is inhibited during file copies; explicit rest commands remain possible.
-- **Built-in update checks.** Automatically check GitHub when the payload starts, or use the refresh icon next to the running version. If a newer release is available, choose **Update now** to download and install it. Checks never install a new release without confirmation.
+- **Built-in update checks.** Automatically check GitHub when the payload starts, or use the refresh icon next to the running version. If a newer release is available, choose **Update now** to download and install it, or explicitly opt into automatic installation at startup in Settings.
 - **One payload, one shortcut.** The ELF runs the backup service and dashboard and installs a PS5 home-screen shortcut if needed.
 
 Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies and optional emulator folders. Saves belonging to active games are deferred until they can be copied safely.
@@ -27,15 +27,15 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 
 Backups start automatically when the payload launches, then run at the configured interval (30 seconds by default). The dashboard stays available during backups and USB transfers, while **Settings is temporarily disabled** until the operation finishes.
 
-## Software updates
+## PS5Save+ updates
 
-**Settings → Software updates** can disable automatic and manual checks and new software installations independently of USB availability. The **Automatic backups** setting suspends automatic backup passes after any current pass completes, without stopping the Dashboard. Both preferences are stored internally and require the existing pairing code to change.
+**Settings → PS5Save+ updates** controls optional automatic installation of newer payload releases at startup. Checks at startup and manual checks remain available regardless of this setting. Manual checks always require explicit approval; cached offline offers also require approval. Automatic installation defaults to off, including on migration from alpha versions. This never updates PS5 system software. The **Automatic backups** setting suspends automatic backup passes after any current pass completes, without stopping the Dashboard. Both preferences are stored internally and require the existing pairing code to change.
 
 From v0.1.7-alpha, the built-in updater checks this repository's latest published release automatically at startup. Click the refresh icon immediately beside the version to check again.
 
 - If you already have the latest version, a brief inline message confirms it.
 - If a new version is available, its version number and **Update now** appear beside the icon. You can ignore the offer and continue using your current version.
-- Only selecting **Update now** downloads and installs the offered version. HTTPS, SHA-256, ELF format and embedded release identity are verified before the local loader receives it. Installation waits until backup work is idle.
+- Selecting **Update now** downloads and installs the offered version; automatic startup installation requires the separate opt-in. HTTPS, SHA-256, ELF format and embedded release identity are verified before the local loader receives it. Installation waits until backup work is idle.
 
 Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified standalone updates are cached as versioned ELF files at `/user/data/ps5saveplus/updates/`. Candidate, confirmed installation, previous installation and handoff metadata are kept separately; a compatible running local ELF loader on TCP port 9021 is required to launch them.
 
@@ -43,7 +43,9 @@ Checks and update downloads do not need a mounted USB. Network or download failu
 
 **Transition to v0.1.9-alpha:** if installed from the Payload Manager catalog, update once from Payload Manager itself, then launch the new ELF (or reboot with its existing autoload entry). The v0.1.8 Dashboard cannot parse the new short catalog label `v0.1.9a`. From v0.1.9, the API adapter normalizes compact alpha labels to canonical release tags before checking or launching updates. The ELF, manifest and GitHub release retain the full tag. Independent installations continue to use the canonical manifest. The same catalog now supplies the original PS5Save+ logo.
 
-**Existing manual autoload setups:** replace the original ELF with v0.1.8-alpha once. From that version, the bootstrap checks the confirmed local installation before starting the Dashboard or backups; this works offline and even with software updates disabled. A failed transfer leaves the bootstrap running. If a handed-off process never confirms startup, the next boot avoids that version and can use a previous confirmed local release. The original autoload file remains untouched. Keep a known-good ELF for manual recovery. Older bootstrap ELFs cannot be corrected retroactively.
+**Transition to the first beta (v0.2.0-beta / v0.2b):** alpha builds recognize only alpha and stable tags. Update the existing catalog slot in Payload Manager once, or replace the manual bootstrap ELF with the beta once. Do not expect alpha Dashboard updates or alpha offline bootstraps to recognize beta tags. The beta accepts canonical alpha/beta tags and compact catalog aliases. The legacy update setting is not consent for automatic installation; backup pause preferences are retained.
+
+**Existing manual autoload setups:** replace the original ELF with v0.1.8-alpha once. From that version, the bootstrap checks the confirmed local installation before starting the Dashboard or backups; this works offline and regardless of the automatic installation setting. A failed transfer leaves the bootstrap running. If a handed-off process never confirms startup, the next boot avoids that version and can use a previous confirmed local release. The original autoload file remains untouched. Keep a known-good ELF for manual recovery. Older bootstrap ELFs cannot be corrected retroactively.
 
 ## Your backups and settings
 

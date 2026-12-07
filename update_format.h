@@ -8,7 +8,7 @@
 #define UPDATE_MANIFEST_CAP 256
 #define UPDATE_MAX_ELF (16u*1024u*1024u)
 #define UPDATE_MAGIC "PS5SAVEPLUS-UPDATE-1\n"
-typedef struct { uint32_t major,minor,patch,alpha; int stable; } update_version_t;
+typedef struct { uint32_t major,minor,patch,alpha; int stable,beta; } update_version_t;
 typedef struct { char tag[UPDATE_TAG_CAP]; size_t size; char sha256[65]; } update_manifest_t;
 /* Stable status values shared with the dashboard. Checking never enters
  * READY: an explicit approval must precede downloading and applying. */
@@ -41,8 +41,9 @@ static inline int update_version(const char *tag,update_version_t *v) {
   if(*tag++!='v'||update_number(&tag,&v->major)||*tag++!='.'||
      update_number(&tag,&v->minor)||*tag++!='.'||update_number(&tag,&v->patch)) return -1;
   if(!*tag) {v->stable=1;return 0;}
-  if(strncmp(tag,"-alpha",6)) return -1;
-  tag+=6;
+  if(!strncmp(tag,"-alpha",6))tag+=6;
+  else if(!strncmp(tag,"-beta",5)){v->beta=1;tag+=5;}
+  else return -1;
   if(!*tag)return 0;
   if(*tag++!='.'||update_number(&tag,&v->alpha)||!v->alpha||*tag)return -1;
   return 0;
@@ -54,7 +55,31 @@ static inline int update_newer(const char *candidate,const char *current) {
   if(a.minor!=b.minor)return a.minor>b.minor;
   if(a.patch!=b.patch)return a.patch>b.patch;
   if(a.stable!=b.stable)return a.stable>b.stable;
+  if(a.beta!=b.beta)return a.beta>b.beta;
   return a.alpha>b.alpha;
+}
+/* Legacy settings granted manual updates, never automatic installation.
+ * Preserve the independent backup pause preference during migration. */
+static inline int update_controls_parse(const unsigned char *data,size_t len,int *automatic,int *paused) {
+  const char current[]="auto_install_payload_updates=0\nbackups_paused=0\n";
+  const char legacy[]="software_updates=0\nbackups_paused=0\n";
+  const char *fmt=NULL;
+  size_t first=0,second=0;
+  int old=0;
+  if(len==sizeof current-1){fmt=current;first=sizeof("auto_install_payload_updates=")-1;}
+  else if(len==sizeof legacy-1){fmt=legacy;first=sizeof("software_updates=")-1;old=1;}
+  else return -1;
+  second=len-2;
+  for(size_t i=0;i<len;i++){
+    if(i==first||i==second){if(data[i]!='0'&&data[i]!='1')return -1;}
+    else if(data[i]!=(unsigned char)fmt[i])return -1;
+  }
+  *automatic=!old&&data[first]=='1';
+  *paused=data[second]=='1';
+  return 0;
+}
+static inline int update_auto_allowed(int enabled,int manual,int fresh,int newer) {
+  return enabled&&!manual&&fresh&&newer;
 }
 static inline int update_manifest_parse(const unsigned char *data,size_t len,update_manifest_t *m) {
   if(len>=UPDATE_MANIFEST_CAP||len<sizeof UPDATE_MAGIC||memchr(data,0,len))return -1;

@@ -262,7 +262,7 @@ static void dashboard_serve_status(int fd) {
       "\"usbDevice\":\"%s\",\"usbMoving\":%s,\"usbPercent\":%u,"
       "\"usbDiagnostic\":\"%s\",\"usbErrno\":%d,"
       "\"updateState\":%d,\"updateMessage\":\"%s\",\"updateTag\":\"%s\","
-      "\"updatesEnabled\":%s,\"backupsPaused\":%s,\"importState\":%d,\"importToken\":\"%s\","
+      "\"autoInstallUpdates\":%s,\"backupsPaused\":%s,\"importState\":%d,\"importToken\":\"%s\","
       "\"updateManaged\":%s,\"installedVersion\":\"%s\"}",
 #ifdef PS5SAVE_RELEASE
       PS5SAVE_RELEASE,
@@ -284,11 +284,11 @@ static void dashboard_serve_status(int fd) {
       atomic_load(&storage_migration_percent),
       usb_online?"USB ready":storage_diagnostic_text(),atomic_load(&storage_status_errno),
       update,update_info,update_tag,
-      atomic_load(&updates_enabled)?"true":"false",
+      atomic_load(&auto_install_updates)?"true":"false",
       atomic_load(&backups_paused)?"true":"false",import_state,import_token,
       update_managed?"true":"false",installed_tag
 #else
-      "false", 0u,"",0,0,"Update service unavailable in host tests.","","true","false",0,"","false",""
+      "false", 0u,"",0,0,"Update service unavailable in host tests.","","false","false",0,"","false",""
 #endif
   );
   if(n < 0 || (size_t)n >= sizeof buf) {
@@ -581,8 +581,7 @@ static void dashboard_request(int fd) {
     if(needed) dashboard_text(fd,400,"Update request must be empty.");
     else {
       int rc=update_begin(1);
-      if(rc==-2)dashboard_text(fd,409,"Software updates are disabled.");
-      else if(rc)dashboard_text(fd,429,"Please retry after 10 seconds.");
+      if(rc)dashboard_text(fd,429,"Please retry after 10 seconds.");
       else dashboard_text(fd,200,"Update check requested.");
     }
 #else
@@ -602,11 +601,11 @@ static void dashboard_request(int fd) {
   } else if(!strcmp(path,"/api/control")) {
 #ifdef PS5SAVE_DYNAMIC_STORAGE
     if(!editor_authorized(req))dashboard_text(fd,403,"Unlock settings first.");
-    else if(needed!=9||(memcmp(body,"updates=",8)&&memcmp(body,"backups=",8))||
+    else if(needed!=9||(memcmp(body,"autoupd=",8)&&memcmp(body,"backups=",8))||
             (body[8]!='0'&&body[8]!='1'))dashboard_text(fd,400,"Invalid service setting.");
     else {
-      int rc=update_set_control(body[0]=='u',body[8]=='1');
-      if(rc==-2)dashboard_text(fd,409,"Wait for the current software update operation to finish.");
+      int rc=update_set_control(body[0]=='a',body[8]=='1');
+      if(rc==-2)dashboard_text(fd,409,"Wait for the current PS5Save+ update operation to finish.");
       else if(rc)dashboard_text(fd,503,"Could not save service setting.");
       else dashboard_text(fd,200,"Setting saved.");
     }

@@ -40,6 +40,10 @@ int main(void) {
       assert(!strcmp(aliases[i],expected[i]));
     }else assert(pm_normalize_tag(aliases[i]));
   }
+  char beta[UPDATE_TAG_CAP]="v0.2b";
+  assert(!pm_normalize_tag(beta)&&!strcmp(beta,"v0.2.0-beta"));
+  strcpy(beta,"v0.2.1b");assert(!pm_normalize_tag(beta)&&!strcmp(beta,"v0.2.1-beta"));
+  strcpy(beta,"v0.2.0-beta");assert(!pm_normalize_tag(beta)&&!strcmp(beta,"v0.2.0-beta"));
   assert(!pm_safe_slot("repo/ps5save@1a2b3c4d"));
   assert(pm_standalone_allowed(0,0));
   assert(pm_standalone_allowed(-2,0));
