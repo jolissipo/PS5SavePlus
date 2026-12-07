@@ -58,7 +58,7 @@ static int legacy_copy_file(const char *source,const char *target,
                             const struct stat *st) {
   struct stat dst,check;
   if(!lstat(target,&dst)) {
-    if(!S_ISREG(dst.st_mode))return -1;
+    if(!S_ISREG(dst.st_mode)||dst.st_nlink!=1)return -1;
     if(!legacy_equal_file(source,target,st))return 0;
   } else if(errno!=ENOENT)return -1;
   int in=open(source,O_RDONLY|O_NOFOLLOW);

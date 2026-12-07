@@ -154,7 +154,7 @@ static char storage_installer_log[PATH_MAX] = "/mnt/usb0/ps5save-plus/launcher-i
 #define HOME_ROOT     "/user/home"
 #endif
 #ifndef TMP_DIR
-#define TMP_DIR       "/data/save_files"
+#define TMP_DIR       "/data/ps5saveplus-tmp"
 #endif
 #ifndef PFS_ROOT
 #define PFS_ROOT      "/mnt/pfs"
@@ -211,7 +211,7 @@ int sceNotificationSend(int user_id, bool is_logged, const char *payload);
 #ifndef NOTIFICATION_ICON_DIR
 #define NOTIFICATION_ICON_DIR PS5SAVEPLUS_DATA_DIR
 #endif
-#define PS5SAVE_RELEASE "v0.1.7-alpha"
+#define PS5SAVE_RELEASE "v0.1.8-alpha"
 #define NOTIFICATION_ICON_PATH NOTIFICATION_ICON_DIR "/notification.png"
 
 static const char PS5SAVE_VERSION[] = PS5SAVE_RELEASE;

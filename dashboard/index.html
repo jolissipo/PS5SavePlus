@@ -258,8 +258,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     if(state===1)message="Checking for updates…";
     else if(state===2)message="Waiting to install…";
     else if(state===3)message="Installing update…";
-    else if(state===4)message="You're up to date.";
-    else if(offered)message=x.updateTag+" available";
+    else if(state===4)message=x.updateManaged?"Installed and running versions match.":"You're up to date.";
+    else if(offered)message=x.updateManaged?(x.updateTag===version?"Sync autoload to "+x.updateTag:x.updateTag+" available via Payload Manager"):x.updateTag+" available";
     else if(state===7)message="Downloading update…";
     button.disabled=updatePosting||busy;
     button.className="update-button"+(state===1||state===3||state===7?" busy":"");
@@ -269,7 +269,10 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     updateAvailableTag=offered?x.updateTag:"";
     install.hidden=!offered;
     install.disabled=!offered;
+    install.textContent=x.updateManaged&&x.updateTag===version?"Sync installation":"Update now";
     if(offered)install.setAttribute("aria-label","Update to "+updateAvailableTag);
+    if(x.updateManaged&&x.installedVersion&&x.installedVersion!==version&&!busy)
+      message+=" · Installed: "+x.installedVersion;
     var key=state+"|"+message;
     if(updateLastVersion&&version&&version!==updateLastVersion&&!offered&&!busy&&state!==5){
       showUpdateFeedback("Now running "+version+".",4,true);
@@ -328,7 +331,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       } else if(x.running) {
         notice.textContent="Backup in progress. You can view the dashboard and logs; Settings is temporarily disabled.";
       } else if(!x.usbOnline) {
-        notice.textContent="Backups and Settings are paused until the backup USB is available. "+(x.usbDiagnostic||"")+(x.usbErrno?" (error "+x.usbErrno+")":"");
+        notice.textContent="Backups are paused until the backup USB is available. "+(x.usbDiagnostic||"")+(x.usbErrno?" (error "+x.usbErrno+")":"");
       }
       syncBusyEditing(busy);
       displayServiceControls(x);

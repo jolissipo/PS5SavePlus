@@ -246,7 +246,8 @@ static void dashboard_serve_status(int fd) {
   char buf[1600];
 #ifdef PS5SAVE_DYNAMIC_STORAGE
   int update;const char *update_info;char update_tag[UPDATE_TAG_CAP];
-  update_status(&update,&update_info,update_tag);
+  int update_managed;char installed_tag[UPDATE_TAG_CAP];
+  update_status(&update,&update_info,update_tag,&update_managed,installed_tag);
   int import_state;char import_token[STORAGE_ID_LEN+1];
   legacy_status(&import_state,import_token);
 #endif
@@ -261,7 +262,8 @@ static void dashboard_serve_status(int fd) {
       "\"usbDevice\":\"%s\",\"usbMoving\":%s,\"usbPercent\":%u,"
       "\"usbDiagnostic\":\"%s\",\"usbErrno\":%d,"
       "\"updateState\":%d,\"updateMessage\":\"%s\",\"updateTag\":\"%s\","
-      "\"updatesEnabled\":%s,\"backupsPaused\":%s,\"importState\":%d,\"importToken\":\"%s\"}",
+      "\"updatesEnabled\":%s,\"backupsPaused\":%s,\"importState\":%d,\"importToken\":\"%s\","
+      "\"updateManaged\":%s,\"installedVersion\":\"%s\"}",
 #ifdef PS5SAVE_RELEASE
       PS5SAVE_RELEASE,
 #else
@@ -283,9 +285,10 @@ static void dashboard_serve_status(int fd) {
       usb_online?"USB ready":storage_diagnostic_text(),atomic_load(&storage_status_errno),
       update,update_info,update_tag,
       atomic_load(&updates_enabled)?"true":"false",
-      atomic_load(&backups_paused)?"true":"false",import_state,import_token
+      atomic_load(&backups_paused)?"true":"false",import_state,import_token,
+      update_managed?"true":"false",installed_tag
 #else
-      "false", 0u,"",0,0,"Update service unavailable in host tests.","","true","false",0,""
+      "false", 0u,"",0,0,"Update service unavailable in host tests.","","true","false",0,"","false",""
 #endif
   );
   if(n < 0 || (size_t)n >= sizeof buf) {

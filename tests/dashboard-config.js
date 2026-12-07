@@ -304,3 +304,12 @@ assert.equal(updateNodes.installUpdate["aria-label"],"Update to v0.1.8-alpha");
   assert.doesNotMatch(html,/\.update-feedback\{[^}]*box-shadow/);
   console.log("PASS inline update feedback, startup offer, explicit version-bound confirmation");
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+/* Exercise the new paused and import status labels. */
+assert.equal(context.backupPresentation({...healthy,importState:1}).label,"Import available");
+assert.equal(context.backupPresentation({...healthy,importState:3}).label,"Importing");
+uc.displayUpdate({...offer,updateState:8,updatesEnabled:false});
+assert.equal(updateNodes.checkUpdate.disabled,true);
+assert.equal(updateNodes.installUpdate.hidden,true);
+assert.equal(updateNodes.updateStatus.textContent,"Updates disabled");
+console.log("PASS paused backup, explicit import and disabled update presentation");

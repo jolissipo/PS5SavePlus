@@ -269,7 +269,8 @@ static void *update_check_worker(void *arg) {
     strcpy(update_installed_tag,managed.installed);
     pthread_mutex_unlock(&update_mutex);
     const char *tag=NULL;
-    if(managed.available&&!update_newer(PS5SAVE_RELEASE,managed.latest)&&
+    if(managed.available&&strcmp(managed.installed,managed.latest)&&
+       !update_newer(PS5SAVE_RELEASE,managed.latest)&&
        !update_newer(managed.installed,managed.latest))tag=managed.latest;
     else if(update_newer(managed.installed,PS5SAVE_RELEASE))tag=managed.installed;
     if(!tag) {
@@ -518,6 +519,8 @@ static int update_bootstrap(int lock) {
     if(update_read_meta(UPDATE_PREVIOUS,&installed)||
        !update_newer(installed.tag,PS5SAVE_RELEASE)||
        update_same(&installed,&failed))return 0;
+    if(!update_read_meta(UPDATE_ATTEMPT,&attempt)&&update_same(&attempt,&installed))
+      return 0; /* both confirmed releases failed to start */
   }
   if(update_handoff(lock,&installed))return 1;
   logq("WARNING: Confirmed local PS5SavePlus version could not start; using bootstrap.");
