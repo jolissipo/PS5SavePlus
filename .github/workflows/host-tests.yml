@@ -159,7 +159,7 @@ jobs:
               "author": "jolissipo",
               "details_url": "https://raw.githubusercontent.com/jolissipo/PS5SavePlus/main/README.md"
           }
-          pathlib.Path("ps5saveplus-catalog.json").write_text(json.dumps({"name": "PS5Save+", "icons_url": "https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-icons.json", "payloads": [entry]}, indent=2) + "\n")
+          pathlib.Path("ps5saveplus-catalog.json").write_text(json.dumps({"name": "PS5Save+ Repository", "icons_url": "https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-icons.json", "payloads": [entry]}, indent=2) + "\n")
           PY
           python3 scripts/build-catalog-icons.py ps5saveplus-icons.json
           gh release create "$TAG" "$ELF" ps5saveplus-update.txt ps5saveplus-catalog.json ps5saveplus-icons.json \
