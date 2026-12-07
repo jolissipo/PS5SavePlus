@@ -14,6 +14,11 @@
 
 PS5Save+ is a fork of [PS5Save](https://github.com/heni0xyz/PS5Save), incorporating the latest [upstream v4 release](https://github.com/heni0xyz/PS5Save/releases/tag/v4), including the fix for unnecessary full backups after cold boot and Rest Mode. It retains automatic incremental backups, daily snapshots and game-aware protection, and adds a local web dashboard, multi-USB management and built-in payload updates.
 
+> [!NOTE]
+> **Beta software.** PS5Save+ is under active development. It has passed automated regression tests and has been tested on a real PS5, but bugs and unexpected behaviour may still occur, especially on untested firmware or configurations. Keep a separate copy of important saves and report any problems through [GitHub Issues](https://github.com/jolissipo/PS5SavePlus/issues), ideally with your firmware version, payload version, steps to reproduce and relevant logs.
+
+**Development transparency:** PS5Save+ is a maintainer-directed, AI-assisted project built on the existing PS5Save codebase. AI tools assist with implementation, debugging and documentation; development is guided by deliberate design decisions, source review, automated testing and hands-on console testing.
+
 ## UI preview
 
 Real screenshots of PS5Save+ v0.2b running on a PS5. The same dashboard can also be accessed from a browser on your local network at `http://<PS5-IP>:8755/`. Select an image to view it at full size.
@@ -47,6 +52,7 @@ Real screenshots of PS5Save+ v0.2b running on a PS5. The same dashboard can also
 
 ## Features
 
+- **Set it and forget it.** Add PS5Save+ to your loader's autoload configuration so it can keep your save backups up to date in the background without requiring manual launches after every reboot.
 - **A web dashboard.** See backup status, free space and backup frequency from the PS5 or any browser on your local network. Browse current backups and daily snapshots independently. Recent activity shows five meaningful events by default (expand to 25); repeated problems are grouped and no-change checks are omitted. Use **View logs / Close logs** for troubleshooting.
 - **Less intrusive notifications.** Meaningful progress, completion and error alerts, with console-language support and options to reduce interruptions during games.
 - **Multi-USB management.** Remember the selected backup installation by its persistent identity, not its mount path. Follow USB renumbering automatically, including after a reboot, and pause backups if the selected drive is absent. Select another drive in Settings to transfer a complete backup; transfers are verified byte-for-byte and interrupted transfers can reuse verified files.
@@ -61,7 +67,7 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 
 Connect a writable **exFAT USB drive** with enough space for your backups.
 
-### Install with Payload Manager (recommended for managed updates)
+### Install with Payload Manager (recommended)
 
 Add **PS5Save+ Repository** to [Payload Manager](https://github.com/itsPLK/ps5-payload-manager) (v0.6.5 or later):
 
@@ -69,11 +75,11 @@ Add **PS5Save+ Repository** to [Payload Manager](https://github.com/itsPLK/ps5-p
 https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus.json
 ```
 
-Install PS5Save+ from this catalog and enable autoload if desired. Launch the installed payload. Keep only one PS5Save+ installation active.
+Install PS5Save+ from this catalog, enable **Autoload** and launch the installed payload. Autoload is strongly recommended so PS5Save+ starts automatically when your payload loader runs after a reboot, keeping your save backups up to date without manual intervention. Keep only one PS5Save+ installation active.
 
 ### Install manually
 
-Download the ELF from [Releases](https://github.com/jolissipo/PS5SavePlus/releases/latest) and load it with a compatible PS5 payload loader. Configure autoload separately if desired.
+Download the ELF from [Releases](https://github.com/jolissipo/PS5SavePlus/releases/latest) and load it with a compatible PS5 payload loader. Adding PS5Save+ to your loader's **autoload configuration is strongly recommended** to avoid gaps in backup coverage across console restarts.
 
 ### Open the dashboard
 
@@ -177,7 +183,7 @@ A transfer to another USB drive preserves the original data until the destinatio
 - **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.2b still requires physical-console validation of managed and standalone update, import, pause/resume and loader handoff paths. Other firmware versions have not been verified here.
 - **Internal state:** PS5Save+ keeps its settings, USB selection, notification icon and verified updates under `/user/data/ps5saveplus/`. The prior validated `active-usb` selection is copied from the old directory if needed. Old files are not removed. Temporary save images use `/data/ps5saveplus-tmp`. The shared instance lock and mount point remain intentionally compatible with upstream to prevent concurrent save mounting.
 - **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5saveplus/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
-- **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
+- **Power and autoload:** after a full reboot, no new backups are performed until PS5Save+ is launched again. Autoload is strongly recommended to avoid gaps in backup coverage. HDMI-CEC or a manual command can still put the console into Rest Mode.
 - **Access:** the dashboard uses HTTP on port **8755**. Keep it on a trusted local network; do not expose it to the internet.
 - **Incremental checks:** device ID changes after reboot or USB remount do not by themselves force a new backup. Ordinary files with ambiguous metadata changes are checked byte-for-byte before reuse. Decrypted saves use the upstream v4 image-stamp policy (size, mtime and inode); this is not a full integrity scan. Existing indexes and snapshots remain compatible.
 - **Restore:** the dashboard lets you browse backups but does not restore saves. File verification during USB transfer compares the two copies; it does not prove that an original save is valid.
