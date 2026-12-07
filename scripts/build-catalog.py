@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Build Payload Manager icon metadata from the existing notification artwork."""
+"""Generate the unified public PS5Save+ catalog from the built ELF and embedded logo."""
 import base64
+import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -40,5 +42,29 @@ if not ended or pos != len(png) or not dimensions or dimensions[0] != dimensions
 uri = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 if len(uri) > 12288:
     raise ValueError("Logo exceeds PLDMGR icon data URI size limit")
-pathlib.Path(sys.argv[1]).write_text(json.dumps({"icons": {"ps5saveplus": uri}}, indent=2) + "\n", encoding="utf-8")
+tag, elf_path, output = sys.argv[1:]
+elf = pathlib.Path(elf_path)
+if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.[1-9][0-9]*)?b", tag):
+    raise ValueError("Invalid beta tag")
+if elf.name != f"ps5saveplus_{tag}.elf":
+    raise ValueError("ELF filename does not match release tag")
+data = elf.read_bytes()
+if not 64 <= len(data) <= 16 * 1024 * 1024:
+    raise ValueError("ELF size exceeds update bounds")
+repo = "https://github.com/jolissipo/PS5SavePlus/releases"
+entry = {
+    "id": "ps5saveplus", "name": "PS5Save+", "icon_key": "ps5saveplus",
+    "filename": elf.name, "url": f"{repo}/download/{tag}/{elf.name}",
+    "source": repo, "description": "Automatic save backups with a web dashboard",
+    "version": tag, "size": len(data), "checksum": hashlib.sha256(data).hexdigest(),
+    "last_update": datetime.date.today().isoformat(),
+    "category": "Files & Saves", "author": "jolissipo",
+    "details_url": "https://raw.githubusercontent.com/jolissipo/PS5SavePlus/main/README.md"
+}
+catalog = {
+    "name": "PS5Save+ Repository",
+    "icons_url": f"{repo}/latest/download/ps5saveplus.json",
+    "payloads": [entry], "icons": {"ps5saveplus": uri}
+}
+pathlib.Path(output).write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
 print(f"Verified PS5Save+ logo: {dimensions[0]}x{dimensions[1]}, {len(uri)} data URI characters")

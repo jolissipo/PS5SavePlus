@@ -10,6 +10,8 @@ on:
       - '**.c'
       - '**.h'
       - '**.sh'
+      - '**.py'
+      - 'VERSION'
       - 'dashboard/**'
       - 'Makefile'
       - '.github/workflows/host-tests.yml'
@@ -73,7 +75,15 @@ jobs:
           PY
           node --check /tmp/ps5save-dashboard.js
           node tests/dashboard-config.js
-          python3 scripts/build-catalog-icons.py /tmp/ps5saveplus-icons.json
+          dd if=/dev/zero of=/tmp/ps5saveplus_v0.2b.elf bs=128 count=1 status=none
+          python3 scripts/build-catalog.py v0.2b /tmp/ps5saveplus_v0.2b.elf /tmp/ps5saveplus.json
+      - name: Validate unified catalog with actual PLDMGR v0.6.6 parsers
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+          mkdir -p "$RUNNER_TEMP/pldmgr"
+          curl -fsSL --retry 3 https://github.com/itsPLK/ps5-payload-manager/archive/refs/tags/v0.6.6.tar.gz | tar -xz --strip-components=1 -C "$RUNNER_TEMP/pldmgr"
+          python3 scripts/test-pldmgr-catalog.py "$RUNNER_TEMP/pldmgr" /tmp/ps5saveplus.json
 
   ps5-sdk-build:
     runs-on: ubuntu-latest
@@ -142,27 +152,8 @@ jobs:
             echo "Release $TAG already exists; refusing to replace its binary."
             exit 0
           fi
-          printf 'PS5SAVEPLUS-UPDATE-1\n%s\n%s\n%s\n' "$TAG" "$(wc -c < "$ELF" | tr -d ' ')" "$(sha256sum "$ELF" | cut -d ' ' -f 1)" > ps5saveplus-update.txt
-          python3 - "$TAG" "$ELF" <<'PY'
-          import sys, json, hashlib, datetime, pathlib
-          tag, elf = sys.argv[1:]
-          # The public beta uses one canonical tag everywhere.
-          entry = {
-              "id": "ps5saveplus", "name": "PS5Save+", "icon_key": "ps5saveplus",
-              "filename": elf,
-              "url": f"https://github.com/jolissipo/PS5SavePlus/releases/download/{tag}/{elf}",
-              "source": "https://github.com/jolissipo/PS5SavePlus/releases",
-              "description": "Automatic save backups with a web dashboard",
-              "version": tag, "last_update": datetime.date.today().isoformat(),
-              "category": "Files & Saves",
-              "checksum": hashlib.sha256(pathlib.Path(elf).read_bytes()).hexdigest(),
-              "author": "jolissipo",
-              "details_url": "https://raw.githubusercontent.com/jolissipo/PS5SavePlus/main/README.md"
-          }
-          pathlib.Path("ps5saveplus-catalog.json").write_text(json.dumps({"name": "PS5Save+ Repository", "icons_url": "https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-icons.json", "payloads": [entry]}, indent=2) + "\n")
-          PY
-          python3 scripts/build-catalog-icons.py ps5saveplus-icons.json
-          gh release create "$TAG" "$ELF" ps5saveplus-update.txt ps5saveplus-catalog.json ps5saveplus-icons.json \
+          python3 scripts/build-catalog.py "$TAG" "$ELF" ps5saveplus.json
+          gh release create "$TAG" "$ELF" ps5saveplus.json \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "PS5Save+ $TAG" \
