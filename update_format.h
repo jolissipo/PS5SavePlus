@@ -13,7 +13,7 @@ typedef struct { char tag[UPDATE_TAG_CAP]; size_t size; char sha256[65]; } updat
 /* Stable status values shared with the dashboard. Checking never enters
  * READY: an explicit approval must precede downloading and applying. */
 enum { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_READY, UPDATE_APPLYING,
-       UPDATE_CURRENT, UPDATE_ERROR, UPDATE_AVAILABLE, UPDATE_DOWNLOADING };
+       UPDATE_CURRENT, UPDATE_ERROR, UPDATE_AVAILABLE, UPDATE_DOWNLOADING, UPDATE_DISABLED };
 static inline int update_busy(int state) {
   return state==UPDATE_CHECKING||state==UPDATE_DOWNLOADING||
          state==UPDATE_READY||state==UPDATE_APPLYING;

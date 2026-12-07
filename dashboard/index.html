@@ -105,7 +105,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 <header>
  <div class="brand"><div class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="25" height="25" fill="currentColor" focusable="false"><path d="M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z"/></svg></div>
  <div><h1>PS5Save+</h1><div class="subtitle">Automatic save backups · <span class="version-control"><span id="payloadVersion">Checking version…</span><button class="update-button" id="checkUpdate" type="button" aria-label="Check for updates" title="Check for updates"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.1 3A7.5 7.5 0 0 0 18.5 16"/></svg></button></span><span id="updateStatus" class="update-feedback" role="status" aria-live="polite" aria-atomic="true"></span><button type="button" class="update-approve" id="installUpdate" hidden>Update now</button></div></div></div>
- <span id="overall" class="pill" role="status" aria-live="polite">Connecting…</span>
+ <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span id="overall" class="pill" role="status" aria-live="polite">Connecting…</span><button id="backupToggle" class="secondary-button" type="button" disabled title="Pause automatic backups" aria-label="Pause automatic backups">Ⅱ</button></div>
 </header>
 <nav aria-label="Dashboard sections">
  <button type="button" data-tab="overview" aria-pressed="true">Overview</button>
@@ -114,7 +114,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 </nav>
 <p class="muted small" id="activityNotice" role="status" hidden></p>
 <main>
-<section id="overview" class="tab">
+<section id="overview" class="tab"><p id="backupControlMessage" class="message small" role="status"></p>
  <div class="grid">
   <div class="card"><small>Last checked</small><strong id="lastRun">—</strong><p class="hint" id="lastResult">Waiting for first check</p></div>
   <div class="card"><small>Available USB space</small><strong id="usbFree">—</strong><p class="hint" id="usbTotal">Checking USB drive</p><p class="hint" id="usbCurrent">—</p></div>
@@ -163,6 +163,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   <button class="secondary-button" type="submit">Confirm code</button>
  </form>
  <p id="pairMessage" role="status" class="message small"></p></div>
+ <div class="panel" id="softwareSettings"><h2>Software updates</h2><label class="field"><input type="checkbox" id="updatesEnabled" checked disabled>Enable software updates</label><p class="small muted">Allow release checks and installation of new versions.</p><p id="controlMessage" class="message small" role="status"></p></div>
  <div class="panel" id="settingsForm" hidden><h2>Backup settings</h2>
  <form id="preferences">
   <label class="field">Backup USB drive
@@ -245,6 +246,12 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   function displayUpdate(x){
     var state=Number(x.updateState)||0,version=x.version||"",button=byId("checkUpdate"),install=byId("installUpdate");
     var busy=state===1||state===2||state===3||state===7;
+    if(state===8){
+      button.disabled=true;button.className="update-button";button.title="Software updates disabled";
+      install.hidden=true;install.disabled=true;updateAvailableTag="";
+      showUpdateFeedback("Updates disabled",8,false);
+      updateLastKey="8";updateLastVersion=version;return;
+    }
     var offered=state===6&&!!x.updateTag;
     var message=x.updateMessage||"Update service unavailable.";
     if(state===1)message="Checking for updates…";
@@ -282,6 +289,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     return "Every "+amount+" "+unit+(amount===1?"":"s");
   }
   function backupPresentation(x){
+    if(x.backupsPaused&&!x.usbMoving)return {label:x.running?"Pausing":"Paused",tone:"warn",summary:x.running?"Current backup will finish safely.":"Automatic backups are paused.",result:x.running?"Finishing current backup":"Paused by user"};
     if(!x.usbOnline)return {label:"USB unavailable",tone:"bad",summary:"Your backup USB is unavailable. Backups will resume when it returns.",result:"Backup USB unavailable"};
     if(x.usbMoving)return {label:"Transferring",tone:"warn",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
     if(x.running)return {label:"Checking backups",tone:"ok",summary:"Checking for new or changed files.",result:"Checking now"};
@@ -317,7 +325,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       } else if(!x.usbOnline) {
         notice.textContent="Backups and Settings are paused until the backup USB is available. "+(x.usbDiagnostic||"")+(x.usbErrno?" (error "+x.usbErrno+")":"");
       }
-      syncBusyEditing(busy||!x.usbOnline);
+      syncBusyEditing(busy);
+      displayServiceControls(x);
       text("interval",frequency(x.interval));
       text("files",x.hasRun?String(x.copied):"—");
       text("bytes",x.hasRun?(x.copied?size(x.bytes)+" saved":"No files copied"):"No backup data yet");
@@ -332,6 +341,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     }).catch(function(){
       if(sequence!==statusSequence)return;
       var badge=byId("overall");badge.className="pill bad";badge.textContent="Disconnected";
+      byId("backupToggle").disabled=true;byId("updatesEnabled").disabled=true;
       text("passSummary","Cannot reach the PS5. The information shown may be out of date.");
     });
   }
@@ -543,7 +553,44 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     byId("pairForm").hidden=true;
     byId("settingsForm").hidden=!enabled;
     byId("advanced").hidden=!enabled;
+    if(serviceStatus)displayServiceControls(serviceStatus);
   }
+  var serviceStatus=null,controlPosting=false;
+  function showUnlock(messageId){
+    if(sessionToken)return true;
+    if(settingsBusy){text(messageId,"Wait for the current backup to finish, then unlock Settings.");return false;}
+    document.querySelector('nav button[data-tab="settings"]').click();
+    text("pairMessage","Unlock settings to change service controls.");
+    return false;
+  }
+  function displayServiceControls(x){
+    serviceStatus=x;
+    var pause=byId("backupToggle"),updates=byId("updatesEnabled");
+    pause.textContent=x.backupsPaused?"▶":"Ⅱ";
+    pause.title=x.backupsPaused?"Resume automatic backups":"Pause automatic backups";
+    pause.setAttribute("aria-label",pause.title);
+    pause.disabled=controlPosting||x.usbMoving;
+    updates.checked=x.updatesEnabled!==false;
+    updates.disabled=controlPosting||!sessionToken||settingsBusy||
+      [1,2,3,7].indexOf(Number(x.updateState))!==-1;
+    byId("settingsForm").hidden=!sessionToken||!x.usbOnline;
+    byId("advanced").hidden=!sessionToken||!x.usbOnline;
+  }
+  function serviceAction(path,body,output){
+    if(controlPosting||!showUnlock(output))return;
+    controlPosting=true;
+    if(serviceStatus)displayServiceControls(serviceStatus);
+    post(path,body,{"X-PS5Save-Session":sessionToken}).then(function(message){
+      text(output,message);
+    }).catch(function(e){text(output,e.message);if(e.status===403){sessionToken="";setEditingState(false);}})
+    .then(function(){controlPosting=false;status();});
+  }
+  byId("backupToggle").addEventListener("click",function(){
+    if(serviceStatus)serviceAction("/api/control","backups="+(serviceStatus.backupsPaused?"1":"0"),"backupControlMessage");
+  });
+  byId("updatesEnabled").addEventListener("change",function(){
+    serviceAction("/api/control","updates="+(this.checked?"1":"0"),"controlMessage");
+  });
   function verifyEditorSession(){
     if(!sessionToken)return;
     var checked=sessionToken;

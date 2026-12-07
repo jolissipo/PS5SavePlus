@@ -29,6 +29,8 @@ Backups start automatically when the payload launches, then run at the configure
 
 ## Software updates
 
+**Settings → Software updates** can disable automatic and manual checks and new software installations independently of USB availability. The pause/resume control beside the backup status suspends automatic backup passes after any current pass completes, without stopping the Dashboard. Both preferences are stored internally and require the existing pairing code to change.
+
 From v0.1.7-alpha, the built-in updater checks this repository's latest published release automatically at startup. Click the refresh icon immediately beside the version to check again.
 
 - If you already have the latest version, a brief inline message confirms it.

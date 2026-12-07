@@ -32,6 +32,9 @@ static const char *update_message="Waiting for startup check.";
 static update_manifest_t update_pending;
 static time_t update_last_check;
 static int update_curl_ready;
+#define CONTROL_FILE PS5SAVEPLUS_DATA_DIR "/settings.conf"
+static atomic_int updates_enabled=1;
+static atomic_int backups_paused=0;
 
 static void update_report(int state,const char *message) {
   pthread_mutex_lock(&update_mutex);
@@ -94,6 +97,53 @@ static unsigned char *update_read(const char *path,size_t cap,size_t *size) {
   if(off!=len||more!=0){free(buf);return NULL;}
   *size=len;return buf;
 }
+/* Independent of the selected USB; writes serialized with update state. */
+static void update_load_controls(void) {
+  struct stat st;
+  if(lstat(CONTROL_FILE,&st)&&errno==ENOENT)return;
+  size_t n;
+  unsigned char *data=update_read(CONTROL_FILE,128,&n);
+  const char fmt[]="software_updates=0\nbackups_paused=0\n";
+  size_t a=strlen("software_updates="),b=strlen("software_updates=0\nbackups_paused=");
+  if(data&&n==sizeof fmt-1&&(data[a]=='0'||data[a]=='1')&&(data[b]=='0'||data[b]=='1')) {
+    int u=data[a]=='1',p=data[b]=='1';
+    data[a]=data[b]='0';
+    if(!memcmp(data,fmt,n)) {
+      atomic_store(&updates_enabled,u);atomic_store(&backups_paused,p);
+      free(data);return;
+    }
+  }
+  free(data);
+  atomic_store(&updates_enabled,0);
+  logq("WARNING: Invalid service settings; software updates disabled.");
+}
+
+static int update_begin(int manual);
+static int update_set_control(int software,int enabled) {
+  pthread_mutex_lock(&update_mutex);
+  if(software&&update_busy(update_state)) {
+    pthread_mutex_unlock(&update_mutex);return -2;
+  }
+  int u=software?enabled:atomic_load(&updates_enabled);
+  int p=software?atomic_load(&backups_paused):!enabled;
+  char data[80];
+  int n=snprintf(data,sizeof data,"software_updates=%d\nbackups_paused=%d\n",u,p);
+  if(n<=0||(size_t)n>=sizeof data||update_directory()||
+     update_write_atomic(CONTROL_FILE,(const unsigned char *)data,(size_t)n)) {
+    pthread_mutex_unlock(&update_mutex);return -1;
+  }
+  atomic_store(&updates_enabled,u);atomic_store(&backups_paused,p);
+  if(software) {
+    memset(&update_pending,0,sizeof update_pending);
+    update_state=u?UPDATE_IDLE:UPDATE_DISABLED;
+    update_message=u?"Waiting for update check.":"Software updates disabled.";
+    update_last_check=0;
+  }
+  pthread_mutex_unlock(&update_mutex);
+  if(software&&u)(void)update_begin(0);
+  return 0;
+}
+
 static int update_same(const update_manifest_t *a,const update_manifest_t *b) {
   return a->size==b->size&&!strcmp(a->tag,b->tag)&&!strcmp(a->sha256,b->sha256);
 }
@@ -235,6 +285,9 @@ static void *update_download_worker(void *arg) {
 }
 static int update_begin(int manual) {
   pthread_mutex_lock(&update_mutex);
+  if(!atomic_load(&updates_enabled)) {
+    pthread_mutex_unlock(&update_mutex);return -2;
+  }
   if(update_busy(update_state)) {
     pthread_mutex_unlock(&update_mutex);return 0;
   }
@@ -256,7 +309,7 @@ static int update_begin(int manual) {
  * Reject outdated offers, duplicate approvals and requests during checks. */
 static int update_approve(const char *tag,size_t len) {
   pthread_mutex_lock(&update_mutex);
-  if(!update_can_approve(update_state,&update_pending,tag,len)||
+  if(!atomic_load(&updates_enabled)||!update_can_approve(update_state,&update_pending,tag,len)||
      !update_newer(update_pending.tag,PS5SAVE_RELEASE)) {
     pthread_mutex_unlock(&update_mutex);return -1;
   }
@@ -270,7 +323,8 @@ static int update_approve(const char *tag,size_t len) {
 }
 static void update_start(void) {
   update_curl_ready=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
-  (void)update_begin(0);
+  if(atomic_load(&updates_enabled))(void)update_begin(0);
+  else update_report(UPDATE_DISABLED,"Software updates disabled.");
 }
 /* Clear the previous handoff marker after a successful backup pass.
  * It is never an authorization to install a new version. */

@@ -2899,7 +2899,7 @@ run_cycle(int pending_only) {
 #ifndef BACKUP_HOST_TEST
   /* Prevent a detached USB mountpoint from ever becoming an internal-disk
    * backup destination if a stale config happens to exist beneath it. */
-  if(!storage_active_online()) return -3;
+  if(!storage_active_online() || atomic_load(&backups_paused)) return -3;
 #endif
 
 #ifndef BACKUP_HOST_TEST
@@ -3146,6 +3146,7 @@ static int wait_until(double due, int *lock) {
       if(restore_instance_lock(lock)) return 3;
     }
     if(update_apply_if_ready(*lock)) return 1;
+    if(atomic_load(&backups_paused))usb_migrate_pending();
     int storage_state=storage_refresh_service();
     if(storage_state>0) return 0;
     /* Detect invalidated lock sockets even without a resume signal. */
@@ -3229,6 +3230,9 @@ main(void) {
     return EXIT_FAILURE;
   }
 
+#ifndef BACKUP_HOST_TEST
+  update_load_controls();
+#endif
   if(!(g_buf = malloc(COPY_BUF_SZ))) {
     notification_config_on_startup_error();
     notify_problem(NOTICE_ERROR, "startup-memory", NULL, "Backup could not start: not enough memory.");
