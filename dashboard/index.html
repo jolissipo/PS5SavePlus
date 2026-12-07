@@ -114,7 +114,8 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
 </nav>
 <p class="muted small" id="activityNotice" role="status" hidden></p>
 <main>
-<section id="overview" class="tab"><p id="backupControlMessage" class="message small" role="status"></p>
+<section id="overview" class="tab">
+ <div class="panel" id="legacyImport" hidden><h2>Existing PS5Save backups found</h2><p id="importDescription" class="small muted">Import your backups, daily snapshots and settings without changing the original files.</p><button class="secondary-button" id="importBackups" type="button">Import backups</button> <button class="secondary-button" id="skipImport" type="button">Start fresh</button><p id="importMessage" role="status" class="message small"></p></div><p id="backupControlMessage" class="message small" role="status"></p>
  <div class="grid">
   <div class="card"><small>Last checked</small><strong id="lastRun">—</strong><p class="hint" id="lastResult">Waiting for first check</p></div>
   <div class="card"><small>Available USB space</small><strong id="usbFree">—</strong><p class="hint" id="usbTotal">Checking USB drive</p><p class="hint" id="usbCurrent">—</p></div>
@@ -289,6 +290,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     return "Every "+amount+" "+unit+(amount===1?"":"s");
   }
   function backupPresentation(x){
+    if(x.importState)return {label:x.importState===3?"Importing":"Import available",tone:"warn",summary:x.importState===3?"Copying and verifying existing backups.":"Choose how to handle existing PS5Save backups.",result:x.importState===3?"Import in progress":"Import pending"};
     if(x.backupsPaused&&!x.usbMoving)return {label:x.running?"Pausing":"Paused",tone:"warn",summary:x.running?"Current backup will finish safely.":"Automatic backups are paused.",result:x.running?"Finishing current backup":"Paused by user"};
     if(!x.usbOnline)return {label:"USB unavailable",tone:"bad",summary:"Your backup USB is unavailable. Backups will resume when it returns.",result:"Backup USB unavailable"};
     if(x.usbMoving)return {label:"Transferring",tone:"warn",summary:"Moving your backups to the selected USB drive.",result:"USB transfer in progress"};
@@ -315,7 +317,10 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       text("usbCurrent",x.usbOnline?(x.usbDevice?"Drive: "+x.usbDevice:""):"USB unavailable");
       var notice=byId("activityNotice"),busy=!!(x.usbMoving || x.running);
       notice.hidden=!busy&&x.usbOnline;
-      if(x.usbMoving){
+      if(x.importState){
+        notice.hidden=false;
+        notice.textContent=x.importState===3?"Importing and verifying backups. Keep the USB connected.":"Automatic backups will start once the import choice is complete.";
+      } else if(x.usbMoving){
         var progress=x.usbPercent>0?" · "+x.usbPercent+"%":"";
         badge.textContent="Transferring"+progress;
         notice.textContent="USB backup transfer in progress"+progress+
@@ -342,6 +347,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
       if(sequence!==statusSequence)return;
       var badge=byId("overall");badge.className="pill bad";badge.textContent="Disconnected";
       byId("backupToggle").disabled=true;byId("updatesEnabled").disabled=true;
+      byId("importBackups").disabled=true;byId("skipImport").disabled=true;
       text("passSummary","Cannot reach the PS5. The information shown may be out of date.");
     });
   }
@@ -569,12 +575,20 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     pause.textContent=x.backupsPaused?"▶":"Ⅱ";
     pause.title=x.backupsPaused?"Resume automatic backups":"Pause automatic backups";
     pause.setAttribute("aria-label",pause.title);
-    pause.disabled=controlPosting||x.usbMoving;
+    pause.disabled=controlPosting||x.usbMoving||!!x.importState;
     updates.checked=x.updatesEnabled!==false;
     updates.disabled=controlPosting||!sessionToken||settingsBusy||
       [1,2,3,7].indexOf(Number(x.updateState))!==-1;
     byId("settingsForm").hidden=!sessionToken||!x.usbOnline;
     byId("advanced").hidden=!sessionToken||!x.usbOnline;
+    byId("legacyImport").hidden=!x.importState;
+    text("importDescription",x.importState===4?
+      "Import failed. Original files are unchanged. Check available USB space and try again.":
+      x.importState===3?"Copying and verifying the original backups. Keep the USB connected.":
+      "Import the existing backups, daily snapshots and settings from "+(x.usbDevice||"your USB")+" without modifying the original files.");
+    text("importBackups",x.importState===4?"Retry import":"Import backups");
+    byId("importBackups").disabled=controlPosting||[1,4].indexOf(x.importState)===-1;
+    byId("skipImport").disabled=byId("importBackups").disabled;
   }
   function serviceAction(path,body,output){
     if(controlPosting||!showUnlock(output))return;
@@ -590,6 +604,14 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   });
   byId("updatesEnabled").addEventListener("change",function(){
     serviceAction("/api/control","updates="+(this.checked?"1":"0"),"controlMessage");
+  });
+  byId("importBackups").addEventListener("click",function(){
+    if(serviceStatus&&serviceStatus.importToken)
+      serviceAction("/api/import","I"+serviceStatus.importToken,"importMessage");
+  });
+  byId("skipImport").addEventListener("click",function(){
+    if(serviceStatus&&serviceStatus.importToken)
+      serviceAction("/api/import","S"+serviceStatus.importToken,"importMessage");
   });
   function verifyEditorSession(){
     if(!sessionToken)return;

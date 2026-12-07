@@ -246,6 +246,8 @@ static void dashboard_serve_status(int fd) {
 #ifdef PS5SAVE_DYNAMIC_STORAGE
   int update;const char *update_info;char update_tag[UPDATE_TAG_CAP];
   update_status(&update,&update_info,update_tag);
+  int import_state;char import_token[STORAGE_ID_LEN+1];
+  legacy_status(&import_state,import_token);
 #endif
   int n = snprintf(buf, sizeof buf,
       "{\"version\":\"%s\","
@@ -258,7 +260,7 @@ static void dashboard_serve_status(int fd) {
       "\"usbDevice\":\"%s\",\"usbMoving\":%s,\"usbPercent\":%u,"
       "\"usbDiagnostic\":\"%s\",\"usbErrno\":%d,"
       "\"updateState\":%d,\"updateMessage\":\"%s\",\"updateTag\":\"%s\","
-      "\"updatesEnabled\":%s,\"backupsPaused\":%s}",
+      "\"updatesEnabled\":%s,\"backupsPaused\":%s,\"importState\":%d,\"importToken\":\"%s\"}",
 #ifdef PS5SAVE_RELEASE
       PS5SAVE_RELEASE,
 #else
@@ -280,9 +282,9 @@ static void dashboard_serve_status(int fd) {
       usb_online?"USB ready":storage_diagnostic_text(),atomic_load(&storage_status_errno),
       update,update_info,update_tag,
       atomic_load(&updates_enabled)?"true":"false",
-      atomic_load(&backups_paused)?"true":"false"
+      atomic_load(&backups_paused)?"true":"false",import_state,import_token
 #else
-      "false", 0u,"",0,0,"Update service unavailable in host tests.","","true","false"
+      "false", 0u,"",0,0,"Update service unavailable in host tests.","","true","false",0,""
 #endif
   );
   if(n < 0 || (size_t)n >= sizeof buf) {
@@ -528,7 +530,7 @@ static void dashboard_request(int fd) {
      (strcmp(path, "/api/pair") && strcmp(path, "/api/unlock") &&
       strcmp(path, "/api/session") && strcmp(path, "/api/config") &&
       strcmp(path, "/api/update") && strcmp(path, "/api/update/install") &&
-       strcmp(path, "/api/control"))) {
+       strcmp(path, "/api/control") && strcmp(path, "/api/import"))) {
     dashboard_text(fd, 405, "Method not allowed");
     return;
   }
@@ -581,6 +583,17 @@ static void dashboard_request(int fd) {
     }
 #else
     dashboard_text(fd,503,"Update service unavailable.");
+#endif
+  } else if(!strcmp(path,"/api/import")) {
+#ifdef PS5SAVE_DYNAMIC_STORAGE
+    if(!editor_authorized(req))dashboard_text(fd,403,"Unlock settings first.");
+    else {
+      int rc=legacy_request(body,needed);
+      if(rc)dashboard_text(fd,409,"Import offer changed or storage is busy. Check the dashboard and try again.");
+      else dashboard_text(fd,200,"Import choice saved.");
+    }
+#else
+    dashboard_text(fd,503,"Import unavailable.");
 #endif
   } else if(!strcmp(path,"/api/control")) {
 #ifdef PS5SAVE_DYNAMIC_STORAGE

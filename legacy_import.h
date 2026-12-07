@@ -191,6 +191,89 @@ static int legacy_stage_contents_valid(const char *stage) {
   return ok;
 }
 
+#ifndef BACKUP_HOST_TEST
+/* Offer and decision are tied to the exact held USB mount and a fresh token.
+ * The main loop owns execution; the HTTP thread only submits the choice. */
+static pthread_mutex_t legacy_offer_mutex=PTHREAD_MUTEX_INITIALIZER;
+static atomic_int legacy_import_state;
+static storage_pin_t legacy_offer_pin={.fd=-1};
+static char legacy_offer_token[STORAGE_ID_LEN+1];
+static int legacy_choice;
+
+static void legacy_clear_offer(void) {
+  pthread_mutex_lock(&legacy_offer_mutex);
+  storage_pin_close(&legacy_offer_pin);
+  legacy_offer_token[0]=0;
+  legacy_choice=0;
+  atomic_store(&legacy_import_state,0);
+  pthread_mutex_unlock(&legacy_offer_mutex);
+}
+
+static int legacy_probe(void) {
+  const char *from[]={LEGACY_BACKUP_ROOT,LEGACY_DAILY_ROOT,LEGACY_CONF_PATH,LEGACY_CONF_BAK};
+  int found=0;
+  for(unsigned i=0;i<4;i++) {
+    struct stat st;
+    if(lstat(from[i],&st)) {
+      if(errno!=ENOENT)return -1;
+      continue;
+    }
+    if(i<2?!S_ISDIR(st.st_mode):!S_ISREG(st.st_mode))return -1;
+    found=1;
+  }
+  return found;
+}
+
+static int legacy_offer_matches(void) {
+  return legacy_offer_pin.fd>=0&&storage_active_pin.fd>=0&&
+         !strcmp(legacy_offer_pin.path,USB_ROOT)&&
+         legacy_offer_pin.dev==storage_active_pin.dev&&
+         legacy_offer_pin.ino==storage_active_pin.ino&&storage_pin_matches(&legacy_offer_pin);
+}
+
+static int legacy_get_choice(void) {
+  pthread_mutex_lock(&legacy_offer_mutex);
+  if(!legacy_offer_matches()) {
+    storage_pin_close(&legacy_offer_pin);legacy_choice=0;
+    legacy_offer_token[0]=0;
+    if(storage_pin_open(USB_ROOT,&legacy_offer_pin)||storage_random_id(legacy_offer_token)) {
+      storage_pin_close(&legacy_offer_pin);
+      pthread_mutex_unlock(&legacy_offer_mutex);return -1;
+    }
+    atomic_store(&legacy_import_state,1);
+  }
+  int choice=legacy_choice;
+  legacy_choice=0;
+  if(choice==1)atomic_store(&legacy_import_state,3);
+  pthread_mutex_unlock(&legacy_offer_mutex);
+  return choice;
+}
+
+static int legacy_request(const char *body,size_t n) {
+  /* "I" / "S" followed by the offer token. No path supplied by browser. */
+  if(n!=STORAGE_ID_LEN+1||(body[0]!='I'&&body[0]!='S'))return -1;
+  if(pthread_mutex_trylock(&storage_change_lock))return -2;
+  pthread_mutex_lock(&legacy_offer_mutex);
+  int state=atomic_load(&legacy_import_state);
+  int ok=(state==1||state==4)&&legacy_offer_matches()&&
+         !memcmp(body+1,legacy_offer_token,STORAGE_ID_LEN);
+  if(ok) {
+    legacy_choice=body[0]=='I'?1:2;
+    atomic_store(&legacy_import_state,2);
+  }
+  pthread_mutex_unlock(&legacy_offer_mutex);
+  pthread_mutex_unlock(&storage_change_lock);
+  return ok?0:-1;
+}
+
+static void legacy_status(int *state,char token[STORAGE_ID_LEN+1]) {
+  pthread_mutex_lock(&legacy_offer_mutex);
+  *state=atomic_load(&legacy_import_state);
+  memcpy(token,legacy_offer_token,STORAGE_ID_LEN+1);
+  pthread_mutex_unlock(&legacy_offer_mutex);
+}
+#endif
+
 static int legacy_import(void) {
   struct stat st;
   char stage[PATH_MAX],marker[PATH_MAX];

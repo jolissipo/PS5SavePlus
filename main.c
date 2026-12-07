@@ -923,16 +923,38 @@ static int storage_prepare(void) {
   }
   if(lstat(STORAGE_ROOT,&st)) {
     if(errno!=ENOENT)return -1;
-    int imported=legacy_import();
-    if(imported<0) {
-      logq("WARNING: Original PS5Save import incomplete; original files preserved.");
-      return -1;
+    int imported=0;
+#ifndef BACKUP_HOST_TEST
+    int found=legacy_probe();
+    if(found<0)return -1;
+    if(found) {
+      int choice=legacy_get_choice();
+      if(choice<0)return -1;
+      if(!choice)return 1;
+      if(choice==1) {
+        atomic_store(&storage_migrating,1);
+        imported=legacy_import();
+        atomic_store(&storage_migrating,0);
+        if(imported<0) {
+          atomic_store(&legacy_import_state,4);
+          logq("WARNING: Original PS5Save import incomplete; original files preserved.");
+          return 1;
+        }
+      }
     }
+#else
+    imported=legacy_import();
+    if(imported<0)return -1;
+#endif
     if(imported>0)logq("Imported PS5Save backups and settings; original files preserved.");
     if(mkdir_p(STORAGE_ROOT))return -1;
   }
   if(lstat(STORAGE_ROOT,&st)||!S_ISDIR(st.st_mode))return -1;
-  return storage_default_config() < 0 ? -1 : 0;
+  int prepared=storage_default_config()<0?-1:0;
+#ifndef BACKUP_HOST_TEST
+  if(!prepared)legacy_clear_offer();
+#endif
+  return prepared;
 }
 
 #ifndef BACKUP_HOST_TEST
@@ -946,6 +968,10 @@ static int storage_refresh_service(void) {
   int rc=storage_refresh_binding();
   if(rc>=0 && (!storage_active_id[0] || rc>0)) {
     int prepare=storage_prepare();
+    if(prepare==1) {
+      pthread_mutex_unlock(&storage_change_lock);
+      return -1; /* keep the held mount for the pending import decision */
+    }
     int mark=prepare?0:storage_mark_active();
     if(prepare||mark) {
       storage_diagnostic(prepare?STORAGE_PREPARE_FAILED:STORAGE_ID_WRITE_FAILED,errno);
@@ -954,6 +980,7 @@ static int storage_refresh_service(void) {
     }
   }
   if(rc<0) {
+    legacy_clear_offer();
     if(available!=0) {
       logq("WARNING: %s (errno %d). Backups paused.",storage_diagnostic_text(),atomic_load(&storage_status_errno));
       if(storage_pending_pin.fd>=0) {
@@ -2899,7 +2926,8 @@ run_cycle(int pending_only) {
 #ifndef BACKUP_HOST_TEST
   /* Prevent a detached USB mountpoint from ever becoming an internal-disk
    * backup destination if a stale config happens to exist beneath it. */
-  if(!storage_active_online() || atomic_load(&backups_paused)) return -3;
+  if(!storage_active_online() || atomic_load(&backups_paused) ||
+     atomic_load(&legacy_import_state)) return -3;
 #endif
 
 #ifndef BACKUP_HOST_TEST
