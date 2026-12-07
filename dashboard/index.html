@@ -165,9 +165,11 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   <button class="secondary-button" type="submit">Confirm code</button>
  </form>
  <p id="pairMessage" role="status" class="message small"></p></div>
- <div class="panel" id="backupServiceSettings"><h2>Automatic backups</h2><label class="field"><input type="checkbox" id="backupToggle" checked disabled>Enable automatic backups</label><p class="small muted">Pause automatic backups without stopping the payload or dashboard. A current backup finishes safely before pausing.</p><p id="backupControlMessage" class="message small" role="status"></p></div>
- <div class="panel" id="payloadUpdateSettings"><h2>PS5Save+ updates</h2><label class="field"><input type="checkbox" id="autoInstallUpdates" disabled>Automatically install payload updates</label><p class="small muted">PS5Save+ checks for new versions at startup. Enable this option to install available updates automatically. Manual checks always require confirmation.</p><p class="small muted">Only updates PS5Save+. Never updates PS5 system software.</p><p id="controlMessage" class="message small" role="status"></p></div>
- <div class="panel" id="settingsForm" hidden><h2>Backup settings</h2>
+ <div class="panel" id="backupSettings"><h2>Backup settings</h2>
+  <label class="field"><input type="checkbox" id="backupToggle" disabled>Pause backups</label>
+  <p class="small muted">Suspend backups until manually resumed. Any backup in progress finishes safely.</p>
+  <p id="backupControlMessage" class="message small" role="status"></p>
+  <div id="settingsForm" hidden>
  <form id="preferences">
   <label class="field">Backup USB drive
    <select name="backup_usb_device" id="usbDevice"><option value="auto">Automatic (keep selected drive)</option></select></label>
@@ -190,7 +192,9 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
  </form>
  <p class="small muted">Other settings and custom paths are kept unchanged.</p>
  <p id="saveMessage" role="status" class="message small"></p>
+  </div>
  </div>
+ <div class="panel" id="payloadUpdateSettings"><h2>PS5Save+ updates</h2><label class="field"><input type="checkbox" id="autoInstallUpdates" disabled>Automatically install payload updates</label><p class="small muted">PS5Save+ checks for new versions at startup. Enable this option to install available updates automatically. Manual checks always require confirmation.</p><p class="small muted">Only updates PS5Save+. Never updates PS5 system software.</p><p id="controlMessage" class="message small" role="status"></p></div>
  <div class="panel"><h2>Configuration file</h2>
  <p class="muted small">The backup.conf file is stored on your USB drive. Unlock settings to edit advanced options and custom emulator paths.</p>
  <pre id="config">Loading backup.conf…</pre>
@@ -751,7 +755,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
   function displayServiceControls(x){
     serviceStatus=x;
     var pause=byId("backupToggle"),updates=byId("autoInstallUpdates");
-    pause.checked=!x.backupsPaused;
+    pause.checked=!!x.backupsPaused;
     pause.disabled=controlPosting||!sessionToken||settingsBusy||x.usbMoving||!!x.importState;
     updates.checked=x.autoInstallUpdates===true;
     updates.disabled=controlPosting||!sessionToken||settingsBusy||
@@ -777,7 +781,7 @@ footer{color:#899ab3;font-size:12px;margin-top:23px;line-height:1.6}
     .then(function(){controlPosting=false;status();});
   }
   byId("backupToggle").addEventListener("change",function(){
-    if(serviceStatus)serviceAction("/api/control","backups="+(this.checked?"1":"0"),"backupControlMessage");
+    if(serviceStatus)serviceAction("/api/control","backups="+(this.checked?"0":"1"),"backupControlMessage");
   });
   byId("autoInstallUpdates").addEventListener("change",function(){
     serviceAction("/api/control","autoupd="+(this.checked?"1":"0"),"controlMessage");
