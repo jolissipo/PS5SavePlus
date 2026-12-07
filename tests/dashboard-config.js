@@ -292,6 +292,12 @@ assert.equal(updateNodes.installUpdate["aria-label"],"Update to v0.1.8-alpha");
   assert.equal(calls.length,2);
   assert.equal(calls[1].path,"/api/update/install");
   assert.equal(calls[1].body,"v0.1.8-alpha");
+  uc.displayUpdate({...offer,autoInstallUpdates:false});
+  assert.equal(updateNodes.checkUpdate.disabled,false);
+  assert.equal(updateNodes.installUpdate.hidden,false);
+  uc.displayUpdate({...offer,autoInstallUpdates:true});
+  assert.equal(updateNodes.checkUpdate.disabled,false);
+  assert.equal(updateNodes.installUpdate.hidden,false);
   uc.displayUpdate({...offer,updateState:7});
   assert.equal(updateNodes.installUpdate.hidden,true);
   assert.equal(updateNodes.checkUpdate.disabled,true);
@@ -310,12 +316,6 @@ assert.equal(updateNodes.installUpdate["aria-label"],"Update to v0.1.8-alpha");
 /* Exercise the new paused and import status labels. */
 assert.equal(context.backupPresentation({...healthy,importState:1}).label,"Import available");
 assert.equal(context.backupPresentation({...healthy,importState:3}).label,"Importing");
-uc.displayUpdate({...offer,autoInstallUpdates:false});
-assert.equal(updateNodes.checkUpdate.disabled,false);
-assert.equal(updateNodes.installUpdate.hidden,false);
-uc.displayUpdate({...offer,autoInstallUpdates:true});
-assert.equal(updateNodes.checkUpdate.disabled,false);
-assert.equal(updateNodes.installUpdate.hidden,false);
 console.log("PASS paused backup, explicit import and manual offers independent of automatic install preference");
 
 assert.match(html, /#overall::before\{[^}]*background:currentColor/);
