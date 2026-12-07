@@ -16,7 +16,7 @@ PS5Save+ is a fork of [PS5Save](https://github.com/heni0xyz/PS5Save), incorporat
 
 ## UI preview
 
-Real screenshots of PS5Save+ v0.2b running on a PS5. The same dashboard can also be accessed from a browser on your local network. Select an image to view it at full size.
+Real screenshots of PS5Save+ v0.2b running on a PS5. The same dashboard can also be accessed from a browser on your local network: `http://<PS5-IP>:8755/`. Select an image to view it at full size.
 
 | Dashboard overview | Recent activity & logs |
 | :---: | :---: |
