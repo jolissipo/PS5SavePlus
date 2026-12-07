@@ -1,10 +1,49 @@
-<img src="notification.png" width="128" height="128" alt="PS5Save+ icon" />
+<p align="center">
+  <img src="notification.png" width="128" height="128" alt="PS5Save+ logo" />
+</p>
 
-# PS5Save+
+<h1 align="center">PS5Save+</h1>
 
-**Automatic save backups for jailbroken PS5 consoles — with a dashboard to keep everything under control.**
+<p align="center"><strong>Automatic save backups for jailbroken PS5 consoles.</strong><br />A local dashboard to keep everything under control.</p>
+
+<p align="center">
+  <a href="https://github.com/jolissipo/PS5SavePlus/releases/latest">Download latest release</a> ·
+  <a href="#get-started">Installation</a> ·
+  <a href="#ui-preview">Screenshots</a>
+</p>
 
 PS5Save+ is a fork of [PS5Save](https://github.com/heni0xyz/PS5Save), incorporating the latest [upstream v4 release](https://github.com/heni0xyz/PS5Save/releases/tag/v4), including the fix for unnecessary full backups after cold boot and Rest Mode. It retains automatic incremental backups, daily snapshots and game-aware protection, and adds a local web dashboard, multi-USB management and built-in payload updates.
+
+## UI preview
+
+Real screenshots of PS5Save+ v0.2b running on a PS5. The same dashboard can also be accessed from a browser on your local network. Select an image to view it at full size.
+
+| Dashboard overview | Recent activity & logs |
+| :---: | :---: |
+| [![Dashboard overview with backup status, USB space and frequency](docs/screenshots/dashboard-overview.webp)](docs/screenshots/dashboard-overview.webp) | [![Recent backup activity and diagnostic log controls](docs/screenshots/dashboard-activity.webp)](docs/screenshots/dashboard-activity.webp) |
+| **Preferences** | **Payload Manager integration** |
+| [![Backup preferences, USB selection and notification settings](docs/screenshots/settings-preferences.webp)](docs/screenshots/settings-preferences.webp) | [![PS5Save+ Repository and installed payload in PLDMGR](docs/screenshots/pldmgr-repository.webp)](docs/screenshots/pldmgr-repository.webp) |
+
+<details>
+<summary>More screenshots — backup browser, settings and PS5 integration</summary>
+
+### Browse backups
+
+| Current backup | Daily snapshots |
+| :---: | :---: |
+| [![Read-only browser for current backup files](docs/screenshots/backups-current.webp)](docs/screenshots/backups-current.webp) | [![Daily snapshot selector and backup file browser](docs/screenshots/backups-daily-snapshots.webp)](docs/screenshots/backups-daily-snapshots.webp) |
+
+### Settings and updates
+
+| Settings overview | Console pairing |
+| :---: | :---: |
+| [![Locked settings with pause and update preferences](docs/screenshots/settings-overview.webp)](docs/screenshots/settings-overview.webp) | [![Temporary pairing code displayed by the PS5](docs/screenshots/settings-pairing.webp)](docs/screenshots/settings-pairing.webp) |
+| **Unlocked settings** | **Payload updates** |
+| [![Unlocked settings and USB destination selection](docs/screenshots/settings-unlocked.webp)](docs/screenshots/settings-unlocked.webp) | [![Snapshot retention, save size and automatic payload update option](docs/screenshots/settings-updates.webp)](docs/screenshots/settings-updates.webp) |
+| **Configuration file** | **PS5 home-screen shortcut** |
+| [![Advanced backup.conf configuration and emulator paths](docs/screenshots/settings-configuration.webp)](docs/screenshots/settings-configuration.webp) | [![PS5Save+ shortcut on the PS5 home screen](docs/screenshots/ps5-home-screen.webp)](docs/screenshots/ps5-home-screen.webp) |
+
+</details>
 
 ## Features
 
