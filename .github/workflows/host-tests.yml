@@ -146,13 +146,16 @@ jobs:
           python3 - "$TAG" "$ELF" <<'PY'
           import sys, json, hashlib, datetime, pathlib
           tag, elf = sys.argv[1:]
+          # Shorten only the simple alpha label shown by PLDMGR.
+          # The actual release URL, ELF filename and manifest remain canonical.
+          display_version = tag[:-6] + "a" if tag.endswith("-alpha") else tag
           entry = {
               "id": "ps5saveplus", "name": "PS5Save+", "icon_key": "ps5saveplus",
               "filename": elf,
               "url": f"https://github.com/jolissipo/PS5SavePlus/releases/download/{tag}/{elf}",
               "source": "https://github.com/jolissipo/PS5SavePlus/releases",
               "description": "Automatic save backups with a web dashboard",
-              "version": tag, "last_update": datetime.date.today().isoformat(),
+              "version": display_version, "last_update": datetime.date.today().isoformat(),
               "category": "Files & Saves",
               "checksum": hashlib.sha256(pathlib.Path(elf).read_bytes()).hexdigest(),
               "author": "jolissipo",

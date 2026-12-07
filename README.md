@@ -21,7 +21,7 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 ## Get started
 
 1. Connect a writable **exFAT USB drive** with enough space for your saves.
-2. Download **[PS5Save+ v0.1.7-alpha](https://github.com/jolissipo/PS5SavePlus/releases/tag/v0.1.7-alpha)** and load the ELF with a compatible PS5 payload loader.
+2. Download **[PS5Save+ latest release](https://github.com/jolissipo/PS5SavePlus/releases/latest)** and load the ELF with a compatible PS5 payload loader.
 3. Open the **PS5Save+** shortcut on the console, or visit `http://<PS5-IP>:8755/` from your local network.
 4. To change options, select **Settings → Unlock settings** and enter the six-digit code shown on the console.
 
@@ -40,6 +40,8 @@ From v0.1.7-alpha, the built-in updater checks this repository's latest publishe
 Checks and update downloads do not need a mounted USB. Network or download failures do not proactively stop the backup service. Verified standalone updates are cached as versioned ELF files at `/user/data/ps5saveplus/updates/`. Candidate, confirmed installation, previous installation and handoff metadata are kept separately; a compatible running local ELF loader on TCP port 9021 is required to launch them.
 
 **Payload Manager (0.6.5 or newer):** add the custom repository URL `https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-catalog.json`, install PS5Save+ from that catalog, and select it for autoload. Remove the old local copy from autoload. For a uniquely identified catalog installation, the Dashboard uses the documented API to update the stored slot and launch the approved version; it never edits Payload Manager directories. Rechecks guard against changed offers, but API v1 cannot pin a version in the update request. If the catalog changes during the request, an unexpected installed version is reported rather than deliberately launched. Manual imports can use standalone updates if no managed installation has been recorded. Once a managed installation is detected, a missing, disabled or ambiguous Payload Manager API blocks updates rather than silently switching modes. Keep the same catalog URL and update the existing slot; if the API is disabled, enable it in Payload Manager or update from its own interface.
+
+**Transition to v0.1.9-alpha:** if installed from the Payload Manager catalog, update once from Payload Manager itself, then launch the new ELF (or reboot with its existing autoload entry). The v0.1.8 Dashboard cannot parse the new short catalog label `v0.1.9a`. From v0.1.9, the API adapter normalizes compact alpha labels to canonical release tags before checking or launching updates. The ELF, manifest and GitHub release retain the full tag. Independent installations continue to use the canonical manifest. The same catalog now supplies the original PS5Save+ logo.
 
 **Existing manual autoload setups:** replace the original ELF with v0.1.8-alpha once. From that version, the bootstrap checks the confirmed local installation before starting the Dashboard or backups; this works offline and even with software updates disabled. A failed transfer leaves the bootstrap running. If a handed-off process never confirms startup, the next boot avoids that version and can use a previous confirmed local release. The original autoload file remains untouched. Keep a known-good ELF for manual recovery. Older bootstrap ELFs cannot be corrected retroactively.
 
@@ -113,7 +115,7 @@ A transfer to another USB drive preserves the original data until the destinatio
 
 ## Important notes
 
-- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.8-alpha requires physical-console validation of the update, import, pause/resume and loader handoff paths. Other firmware versions have not been verified here.
+- **Compatibility:** previous versions tested on PS5 firmware **11.60**, including recovery after rest mode. v0.1.9-alpha still requires physical-console validation of managed and standalone update, import, pause/resume and loader handoff paths. Other firmware versions have not been verified here.
 - **Internal state:** PS5Save+ keeps its settings, USB selection, notification icon and verified updates under `/user/data/ps5saveplus/`. The prior validated `active-usb` selection is copied from the old directory if needed. Old files are not removed. Temporary save images use `/data/ps5saveplus-tmp`. The shared instance lock and mount point remain intentionally compatible with upstream to prevent concurrent save mounting.
 - **USB identity:** `.ps5save-active` contains a randomly generated installation ID; `/user/data/ps5saveplus/active-usb` remembers the selected ID. No backup data is stored internally. If duplicate IDs or ambiguous legacy installations are found, disconnect the other drives and retry. A queued transfer is not replayed after reboot.
 - **Power:** HDMI-CEC or a manual command can still put the console into rest mode. After a full reboot, the ELF must be launched again unless your loader handles autoload.
