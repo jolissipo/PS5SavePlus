@@ -67,7 +67,7 @@ Backups cover decrypted PS4/PS5 saves, original encrypted save files, trophies a
 
 ## Get started
 
-Connect a writable **exFAT USB drive** with enough space for your backups.
+Connect a writable **exFAT USB drive** with enough space for your backups. Already using the original PS5Save? See [Migrating from PS5Save](#migrating-from-ps5save) for a non-destructive import of your existing backups and settings.
 
 ### Install with Payload Manager (recommended)
 
@@ -88,6 +88,35 @@ Download the ELF from [Releases](https://github.com/jolissipo/PS5SavePlus/releas
 Open the **PS5Save+** shortcut on the console, or visit `http://<PS5-IP>:8755/` from a browser on your local network. To change options, select **Settings → Unlock settings** and enter the six-digit pairing code shown on the console.
 
 Backups start automatically, then run at the configured interval (30 seconds by default). Settings are temporarily disabled during backup operations and USB transfers. The dashboard remains available.
+
+## Migrating from PS5Save
+
+Already using the original [PS5Save](https://github.com/heni0xyz/PS5Save)? PS5Save+ is designed to make the transition straightforward. It uses the original backup engine and supports importing the upstream v4 USB layout, including existing backups, daily snapshots and configuration. No manual file copying or deletion is necessary.
+
+1. Keep your existing PS5Save USB drive connected and make sure it has enough additional free space for a second copy of your backups.
+2. Disable the original PS5Save's autoload entry and configure PS5Save+ for autoload instead. Allow any running backup to finish, then launch PS5Save+.
+3. Open the dashboard. On a fresh PS5Save+ installation, the **Existing PS5Save backups found** panel appears when the original layout is detected on the selected USB drive.
+4. Unlock Settings using the console pairing code, return to the overview and select **Import backups**.
+5. Keep the USB drive connected until the import finishes. Check your imported backups, snapshots and configuration in the dashboard. Automatic backups can then continue in the new location, unless paused.
+
+### What happens to your existing files?
+
+PS5Save+ **copies, rather than moves**, the original backup data into its own directory on the same USB drive. The original files remain untouched.
+
+| Original PS5Save (USB root) | PS5Save+ (USB root) |
+| --- | --- |
+| `backup/` | `ps5save-plus/backup/` |
+| `backup_daily/` | `ps5save-plus/backup_daily/` |
+| `backup.conf` | `ps5save-plus/backup.conf` |
+| `backup.conf.bak` (if present) | `ps5save-plus/backup.conf.bak` |
+
+The import stages the complete copy, verifies files byte-for-byte, and only then publishes the new directory. If the import is interrupted or fails, the original backups remain available; use **Retry import** when offered. **Start fresh** is also available if you prefer a new backup installation. An existing PS5Save+ installation is never automatically merged with the original backup tree.
+
+### Can both payloads run together?
+
+No. PS5Save+ and PS5Save v4 use the same exclusive instance lock (loopback port 9055). When PS5Save+ starts, it requests the running instance to exit and waits for the lock before proceeding. If the original is busy and does not release the lock in time, PS5Save+ will refuse to start; allow the current backup to finish and launch PS5Save+ again. Do not configure both payloads for autoload.
+
+You can return to the original PS5Save by switching the autoload entry back and launching it. Its original backup tree is still there, but changes made in the PS5Save+ backup directory are not automatically synchronized back to it. Keep an independent copy of important saves, particularly while using beta software.
 
 ## Preferences
 
@@ -114,7 +143,7 @@ Do not delete USB backup data or internal PS5Save+ settings. The old alpha updat
 
 ## Your backups and settings
 
-On a fresh installation, PS5Save+ offers to import the detected upstream backups in the Dashboard. Unlock Settings and choose **Import backups** or **Start fresh**. PS5Save+ can copy the original PS5Save USB layout (`backup/`, `backup_daily/`, `backup.conf`, and an optional `backup.conf.bak`) into `ps5save-plus/`. It verifies the staged copy before publishing it and leaves the original files unchanged. Additional USB space is required. Existing PS5Save+ installations are never automatically merged with upstream data.
+If you already have backups from the original PS5Save, follow the [migration guide](#migrating-from-ps5save) above. A new installation stores its backups separately from the original project's USB layout.
 
 Backup data, configuration and history are stored on the selected USB drive:
 
