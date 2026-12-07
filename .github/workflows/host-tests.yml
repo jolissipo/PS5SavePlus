@@ -197,3 +197,30 @@ jobs:
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=true --jq '{tag_name,draft}'
           done < "$RUNNER_TEMP/alpha-release-ids"
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+
+      - name: Retire archived development branches
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "v$(head -n 1 VERSION)" != "v0.2b" ]; then exit 0; fi
+          ARCHIVE="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/archive/pre-beta" --jq .object.sha)"
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$ARCHIVE" --jq '.parents[].sha' > "$RUNNER_TEMP/archived-heads"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --jq '.[].head.ref' > "$RUNNER_TEMP/open-pr-branches"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/branches?per_page=100" --jq '.[] | select(.protected == false) | [.name,.commit.sha] | @tsv' > "$RUNNER_TEMP/branches"
+          leases=()
+          deletes=()
+          while IFS=$'\t' read -r branch sha; do
+            case "$branch" in
+              fix/v0.1.2-alpha|release/v0.1.[3-7]-alpha-validation|work/v0.1.[89]-alpha|work/v0.2-beta) ;;
+              *) continue ;;
+            esac
+            grep -Fxq "$sha" "$RUNNER_TEMP/archived-heads" || continue
+            if grep -Fxq "$branch" "$RUNNER_TEMP/open-pr-branches"; then continue; fi
+            leases+=("--force-with-lease=refs/heads/$branch:$sha")
+            deletes+=(":refs/heads/$branch")
+          done < "$RUNNER_TEMP/branches"
+          if (( ${#deletes[@]} )); then
+            git push --atomic "${leases[@]}" origin "${deletes[@]}"
+          fi
