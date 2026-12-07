@@ -8,7 +8,7 @@
 #include "update_format.h"
 
 #define UPDATE_REPO "https://github.com/jolissipo/PS5SavePlus/releases"
-#define UPDATE_LATEST UPDATE_REPO "/latest/download/ps5saveplus-update.txt"
+#define UPDATE_LATEST UPDATE_REPO "/latest/download/ps5saveplus.json"
 #define UPDATE_DIR PS5SAVEPLUS_DATA_DIR "/updates"
 #define UPDATE_META UPDATE_DIR "/candidate.txt"
 #define UPDATE_INSTALLED UPDATE_DIR "/installed.txt"
@@ -235,6 +235,15 @@ static int update_https(const char *url,unsigned char *data,size_t cap,size_t *s
 }
 #include "pldmgr_update.h"
 
+static int update_fetch_catalog(const char *url,update_manifest_t *m) {
+  unsigned char *buf=malloc(UPDATE_CATALOG_CAP);
+  if(!buf)return -1;
+  size_t n=0;
+  int rc=update_https(url,buf,UPDATE_CATALOG_CAP-1,&n)||
+         update_catalog_parse((const char *)buf,n,m);
+  free(buf);return rc?-1:0;
+}
+
 /* Manual checks and cached offers require explicit approval. Only fresh
  * startup offers can use the persisted, opt-in automatic install policy. */
 static void *update_download_worker(void *arg);
@@ -271,7 +280,6 @@ static int update_standalone_allowed(int manager) {
 static void *update_check_worker(void *arg) {
   int manual=(int)(intptr_t)arg;
   update_manifest_t remote;
-  unsigned char manifest[UPDATE_MANIFEST_CAP];size_t n=0;
   pm_copy_t managed;
   int manager=pm_status(manual,&managed);
   if(manager!=1&&!update_standalone_allowed(manager)) {
@@ -299,10 +307,9 @@ static void *update_check_worker(void *arg) {
       return NULL;
     }
     char url[256];
-    int len=snprintf(url,sizeof url,UPDATE_REPO "/download/%s/ps5saveplus-update.txt",tag);
+    int len=snprintf(url,sizeof url,UPDATE_REPO "/download/%s/ps5saveplus.json",tag);
     if(len<=0||(size_t)len>=sizeof url||
-       update_https(url,manifest,sizeof manifest-1,&n)||
-       update_manifest_parse(manifest,n,&remote)||strcmp(remote.tag,tag)) {
+       update_fetch_catalog(url,&remote)||strcmp(remote.tag,tag)) {
       update_report(UPDATE_ERROR,"Could not verify the Payload Manager release against GitHub.");return NULL;
     }
     update_offer(&remote,!strcmp(tag,PS5SAVE_RELEASE)?
@@ -310,8 +317,7 @@ static void *update_check_worker(void *arg) {
       "Update available through Payload Manager.",manual,1);
     return NULL;
   }
-  if(update_https(UPDATE_LATEST,manifest,sizeof manifest-1,&n)||
-     update_manifest_parse(manifest,n,&remote)) {
+  if(update_fetch_catalog(UPDATE_LATEST,&remote)) {
     update_manifest_t cached;
     if(update_cached(&cached))
       update_offer(&cached,"A verified cached update is available. GitHub could not be reached.",manual,0);

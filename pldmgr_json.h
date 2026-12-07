@@ -125,7 +125,40 @@ static inline int pm_string(const pm_json_t *j,int i,char *out,size_t cap) {
   if(n>=cap||memchr(p,'\\',n))return -1;
   memcpy(out,p,n);out[n]=0;return 0;
 }
-#define PM_CATALOG "https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-catalog.json"
+#include <stdio.h>
+#define PS5SAVEPLUS_RELEASE_URL "https://github.com/jolissipo/PS5SavePlus/releases"
+#define PM_CATALOG PS5SAVEPLUS_RELEASE_URL "/latest/download/ps5saveplus.json"
+#define UPDATE_CATALOG_CAP 32768
+static inline int update_catalog_parse(const char *buf,size_t n,update_manifest_t *out) {
+  pm_json_t j;
+  if(n>=UPDATE_CATALOG_CAP||pm_parse(&j,buf,n))return -1;
+  int items=pm_field(&j,0,"payloads");
+  if(items<0||j.t[items].type!='[')return -1;
+  int i=items+1;
+  if(i>=j.t[items].next||j.t[i].next!=j.t[items].next||
+     !pm_text_eq(&j,pm_field(&j,i,"id"),"ps5saveplus"))return -1;
+  update_manifest_t m={0};
+  update_version_t v;
+  if(pm_string(&j,pm_field(&j,i,"version"),m.tag,sizeof m.tag)||
+     update_version(m.tag,&v)||
+     pm_string(&j,pm_field(&j,i,"checksum"),m.sha256,sizeof m.sha256)||
+     strlen(m.sha256)!=64||strspn(m.sha256,"0123456789abcdef")!=64)return -1;
+  int si=pm_field(&j,i,"size");
+  if(si<0)return -1;
+  const char *p=j.s+j.t[si].start;
+  uint32_t size;
+  if(update_number(&p,&size)||p!=j.s+j.t[si].end||
+     size<64||size>UPDATE_MAX_ELF)return -1;
+  m.size=size;
+  char elf[UPDATE_TAG_CAP+24],url[256];
+  int len=snprintf(elf,sizeof elf,"ps5saveplus_%s.elf",m.tag);
+  if(len<0||(size_t)len>=sizeof elf||
+     !pm_text_eq(&j,pm_field(&j,i,"filename"),elf))return -1;
+  len=snprintf(url,sizeof url,PS5SAVEPLUS_RELEASE_URL "/download/%s/%s",m.tag,elf);
+  if(len<0||(size_t)len>=sizeof url||
+     !pm_text_eq(&j,pm_field(&j,i,"url"),url))return -1;
+  *out=m;return 0;
+}
 #define PM_OFFICIAL "https://itsplk.github.io/ps5-payloads-mirror/payloads_v2.json"
 typedef struct {char slot[PM_SLOT_CAP],installed[UPDATE_TAG_CAP],latest[UPDATE_TAG_CAP];int available;} pm_copy_t;
 static inline int pm_safe_slot(const char *s) {

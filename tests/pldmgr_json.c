@@ -51,6 +51,27 @@ int main(void) {
   assert(!pm_standalone_allowed(-3,0));
   assert(!pm_standalone_allowed(-1,0));
   assert(!pm_standalone_allowed(1,0));
+  #define META "{\"name\":\"PS5Save+ Repository\",\"icons_url\":\"" PM_CATALOG "\",\"icons\":{\"ps5saveplus\":\"data:image/png;base64,abc=\"},\"payloads\":[{"
+  #define DATA "\"id\":\"ps5saveplus\",\"version\":\"v0.2b\",\"filename\":\"ps5saveplus_v0.2b.elf\",\"url\":\"" PS5SAVEPLUS_RELEASE_URL "/download/v0.2b/ps5saveplus_v0.2b.elf\",\"checksum\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\","
+  const char good[]=META DATA "\"size\":128}]}";
+  update_manifest_t manifest;
+  assert(!update_catalog_parse(good,strlen(good),&manifest));
+  assert(manifest.size==128&&!strcmp(manifest.tag,"v0.2b"));
+  const char dup[]=META DATA "\"size\":128,\"size\":129}]}";
+  assert(update_catalog_parse(dup,strlen(dup),&manifest));
+  const char huge[]=META DATA "\"size\":16777217}]}";
+  assert(update_catalog_parse(huge,strlen(huge),&manifest));
+  const char decimal[]=META DATA "\"size\":128.0}]}";
+  assert(update_catalog_parse(decimal,strlen(decimal),&manifest));
+  const char strsize[]=META DATA "\"size\":\"128\"}]}";
+  assert(update_catalog_parse(strsize,strlen(strsize),&manifest));
+  char bad[sizeof good];memcpy(bad,good,sizeof good);
+  char *p=strstr(bad,"/download/v0.2b/");assert(p);p[12]='9';
+  assert(update_catalog_parse(bad,strlen(bad),&manifest));
+  memcpy(bad,good,sizeof good);p=strstr(bad,"0123456789abcdef");assert(p);*p='g';
+  assert(update_catalog_parse(bad,strlen(bad),&manifest));
+  assert(update_catalog_parse(good,strlen(good)-1,&manifest));
+  puts("PASS unified catalog integrity and strict metadata parsing");
   puts("PASS managed update JSON, exact slot identity, local and ambiguous slot rejection, managed fallback protection");
   return 0;
 }
