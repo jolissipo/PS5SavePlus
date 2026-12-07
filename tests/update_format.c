@@ -7,6 +7,21 @@ int main(void) {
   update_manifest_t m;
   assert(update_newer("v0.1.10-alpha","v0.1.9-alpha"));
   assert(update_newer("v0.2.0-beta","v0.1.9-alpha"));
+  assert(update_newer("v0.2b","v0.1.9-alpha"));
+  assert(update_newer("v0.2.1b","v0.2b"));
+  assert(update_newer("v0.2.10b","v0.2.9b"));
+  assert(update_newer("v0.2","v0.2b"));
+  assert(update_newer("v0.2.1","v0.2.1b"));
+  assert(!update_newer("v0.2b","v0.2.0-beta"));
+  update_version_t v;
+  assert(update_version("v0.2.0b",&v));
+  assert(update_version("v0.02b",&v));
+  assert(update_version("v0.2b/../",&v));
+  assert(update_version("v0.2bb",&v));
+  const char compact[]="PS5SAVEPLUS-UPDATE-1\nv0.2b\n128\n"
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+  assert(!update_manifest_parse((const unsigned char *)compact,sizeof compact-1,&m));
+  assert(!strcmp(m.tag,"v0.2b"));
   assert(update_newer("v0.2.0-beta","v0.2.0-alpha.9"));
   assert(update_newer("v0.2.0-beta.2","v0.2.0-beta"));
   assert(update_newer("v0.2.0","v0.2.0-beta"));

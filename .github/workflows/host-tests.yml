@@ -69,7 +69,7 @@ jobs:
           assert '#include "launcher_installer.c"' in main
           assert 'SYS_thr_set_name, -1, "ps5saveplus.elf"' in main
           assert f'#define PS5SAVE_RELEASE "v{version}"' in main
-          assert re.fullmatch(r"0\.[0-9]+\.[0-9]+-(?:alpha|beta)(?:\.[0-9]+)?", version)
+          assert re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.[1-9][0-9]*)?b", version)
           PY
           node --check /tmp/ps5save-dashboard.js
           node tests/dashboard-config.js
@@ -107,12 +107,12 @@ jobs:
       - name: Upload development ELF for inspection
         uses: actions/upload-artifact@v4
         with:
-          name: ps5saveplus-alpha-candidate
+          name: ps5saveplus-beta-candidate
           path: ps5saveplus_v*.elf
           if-no-files-found: error
           retention-days: 7
 
-  publish-alpha:
+  publish-beta:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [host-tests, ps5-sdk-build]
     runs-on: ubuntu-latest
@@ -120,15 +120,15 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: ps5saveplus-alpha-release
+      group: ps5saveplus-beta-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - name: Download validated PS5Save+ binary
         uses: actions/download-artifact@v4
         with:
-          name: ps5saveplus-alpha-candidate
-      - name: Publish versioned alpha release
+          name: ps5saveplus-beta-candidate
+      - name: Publish versioned beta release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -139,26 +139,21 @@ jobs:
           test -s "$ELF"
           test -s ".github/releases/${TAG}.md"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Alpha release $TAG already exists; refusing to replace its binary."
+            echo "Release $TAG already exists; refusing to replace its binary."
             exit 0
           fi
           printf 'PS5SAVEPLUS-UPDATE-1\n%s\n%s\n%s\n' "$TAG" "$(wc -c < "$ELF" | tr -d ' ')" "$(sha256sum "$ELF" | cut -d ' ' -f 1)" > ps5saveplus-update.txt
           python3 - "$TAG" "$ELF" <<'PY'
           import sys, json, hashlib, datetime, pathlib
           tag, elf = sys.argv[1:]
-          # Shorten only the simple alpha label shown by PLDMGR.
-          # The actual release URL, ELF filename and manifest remain canonical.
-          display_version = tag[:-6] + "a" if tag.endswith("-alpha") else tag
-          if tag.endswith("-beta"):
-              base = tag[:-5]
-              display_version = (base[:-2] if base.endswith(".0") else base) + "b"
+          # The public beta uses one canonical tag everywhere.
           entry = {
               "id": "ps5saveplus", "name": "PS5Save+", "icon_key": "ps5saveplus",
               "filename": elf,
               "url": f"https://github.com/jolissipo/PS5SavePlus/releases/download/{tag}/{elf}",
               "source": "https://github.com/jolissipo/PS5SavePlus/releases",
               "description": "Automatic save backups with a web dashboard",
-              "version": display_version, "last_update": datetime.date.today().isoformat(),
+              "version": tag, "last_update": datetime.date.today().isoformat(),
               "category": "Files & Saves",
               "checksum": hashlib.sha256(pathlib.Path(elf).read_bytes()).hexdigest(),
               "author": "jolissipo",

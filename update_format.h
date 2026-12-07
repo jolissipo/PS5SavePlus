@@ -39,8 +39,19 @@ static inline int update_number(const char **p,uint32_t *out) {
 static inline int update_version(const char *tag,update_version_t *v) {
   memset(v,0,sizeof *v);
   if(*tag++!='v'||update_number(&tag,&v->major)||*tag++!='.'||
-     update_number(&tag,&v->minor)||*tag++!='.'||update_number(&tag,&v->patch)) return -1;
+     update_number(&tag,&v->minor)) return -1;
+  int patch_present=*tag=='.';
+  if(patch_present) {
+    tag++;
+    if(update_number(&tag,&v->patch))return -1;
+  }
   if(!*tag) {v->stable=1;return 0;}
+  if(!strcmp(tag,"b")) {
+    /* The canonical compact first beta omits a zero patch. */
+    if(patch_present&&!v->patch)return -1;
+    v->beta=1;return 0;
+  }
+  if(!patch_present)return -1;
   if(!strncmp(tag,"-alpha",6))tag+=6;
   else if(!strncmp(tag,"-beta",5)){v->beta=1;tag+=5;}
   else return -1;
