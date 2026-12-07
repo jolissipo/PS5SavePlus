@@ -3,18 +3,17 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - '.github/beta-publication-checklist.md'
   pull_request:
     branches:
       - main
-    paths:
-      - '**.c'
-      - '**.h'
-      - '**.sh'
-      - '**.py'
-      - 'VERSION'
-      - 'dashboard/**'
-      - 'Makefile'
-      - '.github/workflows/host-tests.yml'
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - '.github/beta-publication-checklist.md'
   workflow_dispatch:
 
 permissions:
@@ -142,6 +141,7 @@ jobs:
         with:
           name: ps5saveplus-beta-candidate
       - name: Publish versioned beta release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -150,11 +150,12 @@ jobs:
           TAG="v${VERSION}"
           ELF="ps5saveplus_v${VERSION}.elf"
           test -s "$ELF"
-          test -s ".github/releases/${TAG}.md"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; refusing to replace its binary."
+            echo "Release $TAG already exists; preserving its published assets."
+            echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          test -s ".github/releases/${TAG}.md"
           python3 scripts/build-catalog.py "$TAG" "$ELF" ps5saveplus.json
           gh release create "$TAG" "$ELF" ps5saveplus.json \
             --repo "$GITHUB_REPOSITORY" \
@@ -162,65 +163,52 @@ jobs:
             --title "PS5Save+ $TAG" \
             --notes-file ".github/releases/${TAG}.md" \
             --latest
+          echo "created=true" >> "$GITHUB_OUTPUT"
 
-      - name: Verify the public beta and retire pre-public alpha releases
-        if: success()
+      - name: Verify published release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_CREATED: ${{ steps.release.outputs.created }}
         run: |
           set -euo pipefail
           TAG="v$(head -n 1 VERSION)"
-          if [ "$TAG" != "v0.2b" ]; then exit 0; fi
           ELF="ps5saveplus_$TAG.elf"
-          BASE="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$BASE/ps5saveplus.json" -o "$RUNNER_TEMP/public-catalog.json"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$BASE/$ELF" -o "$RUNNER_TEMP/public.elf"
-          cmp "$ELF" "$RUNNER_TEMP/public.elf"
-          python3 - "$TAG" "$ELF" "$RUNNER_TEMP/public-catalog.json" <<'PY'
+          RELEASES="https://github.com/$GITHUB_REPOSITORY/releases"
+          BASE="$RELEASES/download/$TAG"
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false')" = true
+          LATEST="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          if [ "$RELEASE_CREATED" = true ]; then
+            test "$LATEST" = "$TAG"
+          fi
+          if [ "$LATEST" = "$TAG" ]; then
+            BASE="$RELEASES/latest/download"
+          fi
+          PUBLIC="$RUNNER_TEMP/published-release"
+          mkdir -p "$PUBLIC"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$BASE/ps5saveplus.json" -o "$PUBLIC/ps5saveplus.json"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$BASE/$ELF" -o "$PUBLIC/$ELF"
+          if [ "$RELEASE_CREATED" = true ]; then
+            # A new release must contain exactly the artifacts of this run.
+            cmp "$ELF" "$PUBLIC/$ELF"
+            cmp ps5saveplus.json "$PUBLIC/ps5saveplus.json"
+          fi
+          # Existing releases are immutable: validate their own downloaded
+          # bytes, not a potentially different rebuild of the same version.
+          grep -aFq "PS5SAVEPLUS_RELEASE=$TAG" "$PUBLIC/$ELF"
+          python3 - "$TAG" "$PUBLIC/$ELF" "$PUBLIC/ps5saveplus.json" "$RELEASES" <<'PY'
           import hashlib, json, pathlib, sys
-          tag, elf, catalog = sys.argv[1:]
-          data = pathlib.Path(elf).read_bytes()
+          tag, elf, catalog, releases = sys.argv[1:]
+          elf = pathlib.Path(elf)
+          data = elf.read_bytes()
           j = json.loads(pathlib.Path(catalog).read_text())
           p, = j["payloads"]
           assert j["name"] == "PS5Save+ Repository"
           assert p["id"] == "ps5saveplus" and p["version"] == tag
-          assert p["filename"] == elf and p["size"] == len(data)
+          assert p["filename"] == elf.name and p["size"] == len(data)
+          assert p["url"] == f"{releases}/download/{tag}/{elf.name}"
+          assert j["icons_url"] == f"{releases}/latest/download/ps5saveplus.json"
+          assert 64 <= len(data) <= 16 * 1024 * 1024 and data.startswith(b"\x7fELF")
           assert p["checksum"] == hashlib.sha256(data).hexdigest()
           assert j["icons"][p["icon_key"]].startswith("data:image/png;base64,")
+          print(f"Verified published {tag}: {len(data)} bytes, SHA-256 {p['checksum']}")
           PY
-          # Never remove the old releases or tags. Archive only our known alpha
-          # releases, after the new public files have been verified.
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^v0\\.1\\.[0-9]-alpha$"))) | .id' > "$RUNNER_TEMP/alpha-release-ids"
-          while IFS= read -r id; do
-            [ -n "$id" ] || continue
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=true --jq '{tag_name,draft}'
-          done < "$RUNNER_TEMP/alpha-release-ids"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
-
-      - name: Retire archived development branches
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [ "v$(head -n 1 VERSION)" != "v0.2b" ]; then exit 0; fi
-          ARCHIVE="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/archive/pre-beta" --jq .object.sha)"
-          gh api "repos/$GITHUB_REPOSITORY/git/commits/$ARCHIVE" --jq '.parents[].sha' > "$RUNNER_TEMP/archived-heads"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --jq '.[].head.ref' > "$RUNNER_TEMP/open-pr-branches"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/branches?per_page=100" --jq '.[] | select(.protected == false) | [.name,.commit.sha] | @tsv' > "$RUNNER_TEMP/branches"
-          leases=()
-          deletes=()
-          while IFS=$'\t' read -r branch sha; do
-            case "$branch" in
-              fix/v0.1.2-alpha|release/v0.1.[3-7]-alpha-validation|work/v0.1.[89]-alpha|work/v0.2-beta) ;;
-              *) continue ;;
-            esac
-            grep -Fxq "$sha" "$RUNNER_TEMP/archived-heads" || continue
-            if grep -Fxq "$branch" "$RUNNER_TEMP/open-pr-branches"; then continue; fi
-            leases+=("--force-with-lease=refs/heads/$branch:$sha")
-            deletes+=(":refs/heads/$branch")
-          done < "$RUNNER_TEMP/branches"
-          if (( ${#deletes[@]} )); then
-            git push --atomic "${leases[@]}" origin "${deletes[@]}"
-          fi
