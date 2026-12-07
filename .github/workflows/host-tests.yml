@@ -73,6 +73,7 @@ jobs:
           PY
           node --check /tmp/ps5save-dashboard.js
           node tests/dashboard-config.js
+          python3 scripts/build-catalog-icons.py /tmp/ps5saveplus-icons.json
 
   ps5-sdk-build:
     runs-on: ubuntu-latest
@@ -146,7 +147,7 @@ jobs:
           import sys, json, hashlib, datetime, pathlib
           tag, elf = sys.argv[1:]
           entry = {
-              "id": "ps5saveplus", "name": "PS5Save+",
+              "id": "ps5saveplus", "name": "PS5Save+", "icon_key": "ps5saveplus",
               "filename": elf,
               "url": f"https://github.com/jolissipo/PS5SavePlus/releases/download/{tag}/{elf}",
               "source": "https://github.com/jolissipo/PS5SavePlus/releases",
@@ -157,9 +158,10 @@ jobs:
               "author": "jolissipo",
               "details_url": "https://raw.githubusercontent.com/jolissipo/PS5SavePlus/main/README.md"
           }
-          pathlib.Path("ps5saveplus-catalog.json").write_text(json.dumps({"name": "PS5Save+", "payloads": [entry]}, indent=2) + "\n")
+          pathlib.Path("ps5saveplus-catalog.json").write_text(json.dumps({"name": "PS5Save+", "icons_url": "https://github.com/jolissipo/PS5SavePlus/releases/latest/download/ps5saveplus-icons.json", "payloads": [entry]}, indent=2) + "\n")
           PY
-          gh release create "$TAG" "$ELF" ps5saveplus-update.txt ps5saveplus-catalog.json \
+          python3 scripts/build-catalog-icons.py ps5saveplus-icons.json
+          gh release create "$TAG" "$ELF" ps5saveplus-update.txt ps5saveplus-catalog.json ps5saveplus-icons.json \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "PS5Save+ $TAG" \
