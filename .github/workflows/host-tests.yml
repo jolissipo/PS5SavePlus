@@ -80,7 +80,10 @@ jobs:
       - name: Validate unified catalog with actual PLDMGR v0.6.6 parsers
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+          fi
           mkdir -p "$RUNNER_TEMP/pldmgr"
           curl -fsSL --retry 3 https://github.com/itsPLK/ps5-payload-manager/archive/refs/tags/v0.6.6.tar.gz | tar -xz --strip-components=1 -C "$RUNNER_TEMP/pldmgr"
           python3 scripts/test-pldmgr-catalog.py "$RUNNER_TEMP/pldmgr" /tmp/ps5saveplus.json
@@ -159,3 +162,38 @@ jobs:
             --title "PS5Save+ $TAG" \
             --notes-file ".github/releases/${TAG}.md" \
             --latest
+
+      - name: Verify the public beta and retire pre-public alpha releases
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v$(head -n 1 VERSION)"
+          if [ "$TAG" != "v0.2b" ]; then exit 0; fi
+          ELF="ps5saveplus_$TAG.elf"
+          BASE="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$BASE/ps5saveplus.json" -o "$RUNNER_TEMP/public-catalog.json"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$BASE/$ELF" -o "$RUNNER_TEMP/public.elf"
+          cmp "$ELF" "$RUNNER_TEMP/public.elf"
+          python3 - "$TAG" "$ELF" "$RUNNER_TEMP/public-catalog.json" <<'PY'
+          import hashlib, json, pathlib, sys
+          tag, elf, catalog = sys.argv[1:]
+          data = pathlib.Path(elf).read_bytes()
+          j = json.loads(pathlib.Path(catalog).read_text())
+          p, = j["payloads"]
+          assert j["name"] == "PS5Save+ Repository"
+          assert p["id"] == "ps5saveplus" and p["version"] == tag
+          assert p["filename"] == elf and p["size"] == len(data)
+          assert p["checksum"] == hashlib.sha256(data).hexdigest()
+          assert j["icons"][p["icon_key"]].startswith("data:image/png;base64,")
+          PY
+          # Never remove the old releases or tags. Archive only our known alpha
+          # releases, after the new public files have been verified.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^v0\\.1\\.[0-9]-alpha$"))) | .id' > "$RUNNER_TEMP/alpha-release-ids"
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=true --jq '{tag_name,draft}'
+          done < "$RUNNER_TEMP/alpha-release-ids"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
